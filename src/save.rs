@@ -1,5 +1,6 @@
 //! Progress, kept in this browser.
-use crate::sim::{fan_mult, Crew, Tower, SLOTS};
+use crate::maps::STEP;
+use crate::sim::{fan_mult, fans_at, legacy, Crew, Tower, SLOTS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,8 +15,10 @@ pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx:
 impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
+pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
+    pub fans: f64, pub tours: u32, /// maps climbed by Rebirth: every song starts on this one
+    pub maps: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -39,7 +42,23 @@ impl Save {
         if let (Some(st), Ok(j)) = (store(), serde_json::to_string(self)) { let _ = st.set_item(KEY, &j); }
     }
     pub fn erase() { if let Some(s) = store() { let _ = s.remove_item(KEY); let _ = s.remove_item(OLD_KEY); } }
-    pub fn rank(&mut self, id: &str) -> &mut Rank { self.ranks.entry(id.into()).or_insert(Rank { cur: 1, best: 0 }) }
+    pub fn rank(&mut self, id: &str) -> &mut Rank { let cur = self.first_rank(); self.ranks.entry(id.into()).or_insert(Rank { cur, best: 0 }) }
+    /// Where every song on the current map begins
+    pub fn first_rank(&self) -> u32 { self.maps * STEP + 1 }
+    /// The map a Rebirth would lead to, once a trial beyond this one has been cleared
+    pub fn ready(&self) -> Option<u32> { let k = self.ranks.values().map(|r| r.best / STEP).max().unwrap_or(0); (k > self.maps).then_some(k) }
+    /// What a Rebirth would bring: followers gained, and damage after it
+    pub fn rebirth_gain(&self, to: u32) -> (f64, f64) { let f = fans_at(to) - fans_at(self.maps); (f, fan_mult(self.fans + f)) }
+    /// Let go of everything built, and start the next map far stronger. `pay` is the first song's.
+    pub fn reborn(&mut self, to: u32, pay: f64) {
+        let (f, mult) = self.rebirth_gain(to);
+        self.fans += f;
+        self.tours += 1;
+        self.maps = to;
+        (self.gold, self.total, self.rate, self.heart, self.crew, self.gyro) = (legacy(to, pay, mult), 0.0, 0.0, 1, [None; SLOTS], [0; 3]);
+        let first = self.first_rank();
+        for r in self.ranks.values_mut() { r.cur = first }
+    }
     pub fn mult(&self) -> f64 { fan_mult(self.fans) }
     pub fn hired(&self) -> usize { self.crew.iter().flatten().count() }
 }

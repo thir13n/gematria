@@ -69,7 +69,8 @@ pub struct App {
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
     pub lay: Rc<Layout>, lays: HashMap<(usize, bool, u32), Rc<Layout>>, /// which step of its growth the stage is on
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
-    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, density: f32, slow: f32,
+    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, /// the next stage is the first of a new life
+    pub reborn: bool, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
@@ -83,6 +84,8 @@ pub fn now() -> f64 { window().performance().unwrap().now() / 1000.0 }
 pub fn hidden() -> bool { window().document().unwrap().hidden() }
 fn rnd() -> f32 { js_sys::Math::random() as f32 }
 fn ease(u: f32) -> f32 { 1.0 - (1.0 - u).powi(4) }
+/// A multiplier, with decimals only while they matter
+pub fn times(n: f64) -> String { if n < 100.0 { let s = format!("{n:.2}"); s.trim_end_matches('0').trim_end_matches('.').into() } else { fmt(n) } }
 pub fn fmt(n: f64) -> String {
     let mut n = n.floor();
     if n < 1e4 { let s = format!("{n}"); return if n >= 1000.0 { format!("{},{}", &s[..s.len() - 3], &s[s.len() - 3..]) } else { s } }
@@ -103,7 +106,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -284,11 +287,10 @@ impl App {
     // ---- a song begins and ends ----
     pub fn play(&mut self, s: Rc<Song>, after: Option<String>) {
         self.token += 1;
+        (self.ended, self.paused) = (false, false);
         self.close();
         if s.file.is_none() { self.sv.song = s.id.into() }
         self.playing = false;
-        self.ended = false;
-        self.paused = false;
         let _ = self.audio.el.pause();
         ui::loading(Some(&format!("Tuning up: {}", s.title())));
         spawn_local(start(self.token, s, after));
@@ -322,8 +324,17 @@ impl App {
         self.theme();
         let hz = if s.hz > 0 { format!("{} Hz", s.hz) } else { String::new() };
         self.put("sn", if s.hz > 0 { format!("{hz} \u{b7} {}", s.title()) } else { s.title().into() });
-        let second = format!("{} \u{b7} rank {rank}", s.title());
-        self.banner(format!("{hz} {}", s.place).trim().into(), if self.gfx.can_write(&second) { second } else { format!("Rank {rank}") }, rgb(self.palette().c));
+        let mark = if is_trial(rank) { " trial" } else { "" };
+        let second = format!("{} \u{b7} rank {rank}{mark}", s.title());
+        self.banner(format!("{hz} {}", s.place).trim().into(), if self.gfx.can_write(&second) { second } else { format!("Rank {rank}{mark}") }, if is_trial(rank) { rgb(0xff4d7d) } else { rgb(self.palette().c) });
+        if std::mem::take(&mut self.reborn) {
+            self.banner(format!("Map {}", self.sv.maps + 1), format!("Reborn: damage \u{d7}{}", times(self.sv.mult())), GOLD);
+            let h = self.lay.heart;
+            for (k, c) in [GOLD, rgb(self.palette().c), GOLD, rgb(self.palette().d), GOLD].into_iter().enumerate() { self.ring(h.0 as f32, h.1 as f32, 420.0 + 380.0 * k as f32, c, 0.7 + 0.35 * k as f32) }
+            self.audio.cue(Cue::Chorus, -1);
+            self.audio.cue(Cue::Perfect, -2);
+            self.shake = 0.8;
+        }
         self.hud();
         if let Some(t) = after { self.toast(&t) } else if silent { self.toast("The audio could not start, so this stage runs in silence.") }
         self.hint_at = (self.sv.hired() == 0).then(|| now() + 1.2);
@@ -364,20 +375,22 @@ impl App {
         let (win, rank, earned) = (!run.broken, run.rank, run.earned);
         let at = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song));
         let mut news = String::new();
-        let mut opened = false;
+        let was = self.sv.ready();
+        let floor = self.sv.first_rank();
         let r = self.sv.rank(self.song.id);
         if win {
             r.best = r.best.max(rank);
-            news = maps::growth(rank + 1).unwrap_or_default().into();
             r.cur = rank + 1;
-            if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; let n = format!("New stage open: {}.", self.songs[self.sv.un].title()); news = if news.is_empty() { n } else { format!("{news} {n}") }; opened = true }
+            if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; let n = format!("New stage open: {}.", self.songs[self.sv.un].title()); news = n }
+            if let Some(k) = self.sv.ready().filter(|k| Some(*k) != was) { news = format!("Rebirth is ready: carry {} times the damage into map {}. {news}", crate::sim::REBORN, k + 1) } else if let Some(g) = maps::growth(rank + 1) { news = format!("{g} {news}") }
             self.bonus = (earned * 0.25).round();
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
-        } else { r.cur = rank.saturating_sub(1).max(1) }
+        } else { r.cur = rank.saturating_sub(1).max(floor) }
         self.sv.rate = earned / run.clock.max(self.song.map.dur);
         self.save();
-        let next = match (win, at) { (true, Some(i)) => if !opened { self.songs[(i + 1) % (self.sv.un + 1)].clone() } else { self.songs[self.sv.un].clone() }, _ => self.song.clone() };
+        let next = match (win, at) { // climb one song to its trial, then move along the setlist
+            (true, Some(i)) if is_trial(rank) => self.songs[(i + 1) % (self.sv.un + 1)].clone(), _ => self.song.clone() };
         self.results(win, next, &news);
     }
     pub fn resume(&mut self) { self.paused = false; self.last = now(); if !self.silent && self.playing { self.audio.play() } }
@@ -858,6 +871,7 @@ impl App {
         self.put("hpv", format!("{hp}"));
         self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
         self.put("w1", s);
+        ui::shown("bReb", self.sv.ready().is_some());
         self.refresh_prices();
     }
     fn timeline_bars(&mut self) {

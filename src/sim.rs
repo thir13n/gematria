@@ -88,7 +88,24 @@ pub fn lvl_cost(l: u32) -> f64 { (9.0 * 1.17f64.powi(l as i32 - 1)).ceil() }
 pub fn hire_cost(n: usize) -> f64 { if n == 0 { 0.0 } else { (15.0 * 2.75f64.powi(n.min(8) as i32 - 1) * 1.8f64.powi(n.saturating_sub(8) as i32)).ceil() } }
 pub fn heart_cost(l: u32) -> f64 { (60.0 * 1.9f64.powi(l as i32 - 1)).ceil() }
 pub fn fan_mult(f: f64) -> f64 { 1.0 + 0.04 * f }
-pub fn fans_for(total: f64) -> f64 { ((total / 25000.0).powf(0.45) * 4.0).floor() }
+/// How many times stronger each Rebirth leaves you
+pub const REBORN: f64 = 10.0;
+/// How much tougher each new map is than its ranks alone would make it: steep at first, then settling
+pub const WALL: f64 = 2.0;
+pub const WALL0: f64 = 18.0;
+pub const FADE: f64 = 0.66;
+fn wall(step: u32) -> f64 { (0..step).map(|j| WALL + WALL0 * FADE.powi(j as i32)).product() }
+/// The last rank on each map is its trial
+pub const TRIAL: f64 = 9.0;
+pub fn is_trial(rank: u32) -> bool { rank > 0 && rank % crate::maps::STEP == 0 }
+/// Followers earned in all by someone reborn `maps` maps up. Each adds 4% damage, so every map multiplies it by REBORN.
+pub fn fans_at(maps: u32) -> f64 { (25.0 * (REBORN.powi(maps as i32) - 1.0)).round() }
+/// Toughness and reward at a rank
+pub fn grit(rank: u32) -> f64 { 1.5f64.powi(rank as i32 - 1) * wall(crate::maps::step(rank)) * if is_trial(rank) { TRIAL } else { 1.0 } }
+/// Starlight to begin a new life with: about what `LEGACY` notes would pay at the first rank of the new map
+pub const LEGACY: f64 = 900.0;
+pub fn legacy(maps: u32, pay: f64, mult: f64) -> f64 { if maps == 0 { 0.0 } else { (LEGACY * pay * purse(maps * crate::maps::STEP + 1) * mult.sqrt()).round() } }
+pub fn purse(rank: u32) -> f64 { 1.45f64.powi(rank as i32 - 1) * if is_trial(rank) { 1.5 } else { 1.0 } }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Tower { pub id: Shape, pub lvl: u32, /// ranks taken in each talent branch, 0 to 3
@@ -146,8 +163,9 @@ fn ranks(a: &[f64]) -> Vec<f64> {
 fn argmax(v: [f64; 3]) -> usize { let mut k = 0; for i in 1..3 { if v[i] > v[k] { k = i } } k }
 
 /// Read the beat map into waves and a spawn list. Each `step` brings more notes, and every other one a further Cacophony.
-pub fn plan(map: &BeatMap, step: u32) -> Plan {
-    let thick = 1.0 + 0.15 * step.min(12) as f64;
+/// A trial is thicker still, and ends on one.
+pub fn plan(map: &BeatMap, step: u32, trial: bool) -> Plan {
+    let thick = (1.0 + 0.15 * step.min(12) as f64) * if trial { 1.2 } else { 1.0 };
     let n = map.e.len() as i64;
     let e: Vec<f64> = map.e.iter().map(|v| v / 99.0).collect();
     let bands = [ranks(&map.l), ranks(&map.m), ranks(&map.h)];
@@ -198,6 +216,8 @@ pub fn plan(map: &BeatMap, step: u32) -> Plan {
         let Some(i) = waves.iter().filter(|w| !w.boss && w.i > 0 && t(w.from as i64) < map.dur - 32.0).max_by(|a, b| score(a).total_cmp(&score(b))).map(|w| w.i) else { break };
         waves[i].boss = true;
     }
+
+    if trial { if let Some(w) = waves.iter_mut().rev().find(|w| !w.boss && t(w.from as i64) < map.dur - 32.0) { w.boss = true } }
 
     let mut spawns = vec![];
     let mut budget = 0.0;
@@ -257,12 +277,6 @@ impl Layout {
         for p in tracks.iter_mut().flatten() { p.x -= b.0; p.y -= b.1 }
         let mv = |p: (f64, f64)| (p.0 - b.0, p.1 - b.1);
         let mut slots: Vec<(f64, f64)> = slots.into_iter().map(mv).collect();
-        // where some are still shut, the circles that see the most staff open first
-        if slots.len() > 9 {
-        let mut seen: Vec<(i64, (f64, f64))> = slots.iter().map(|s| (-(tracks.iter().map(|t| t.iter().filter(|p| (p.x - s.0).hypot(p.y - s.1) < 290.0).count() as f64 / tracks.len() as f64).sum::<f64>().round() as i64), *s)).collect();
-        seen.sort_by_key(|s| s.0);
-        for (s, v) in slots.iter_mut().zip(seen) { *s = v.1 }
-        }
         let shut = slots.split_off(open.min(slots.len()));
         Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots, shut, heart: mv(heart), under, ease, pace })
     }
@@ -339,7 +353,7 @@ pub struct Run {
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
-        Self { plan: plan(&c.map, crate::maps::step(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * 1.5f64.powi(c.rank as i32 - 1), lay: c.layout, pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
+        Self { plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank), lay: c.layout, pay_k: c.pay * purse(c.rank),
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }

@@ -1,5 +1,5 @@
 //! Menus, the timeline and input.
-use crate::app::{app, fmt, Drag, Pan, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
+use crate::app::{app, fmt, times, Drag, Pan, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
 use crate::art::{build, PALETTES};
 use crate::save::{Save, Settings};
 use crate::sim::*;
@@ -9,7 +9,7 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Results }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
 
@@ -22,6 +22,7 @@ pub fn progress(v: f64) { let _ = el::<HtmlElement>("lb").style().set_property("
 pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none()); if let Some(t) = t { text("lt", t); progress(0.0) } }
 /// Show on the button whether a tap zooms in or out
 pub fn zoomed(on: bool) { let b: Element = el("bZoom"); if b.class_list().contains("in") != on { let _ = b.class_list().toggle_with_force("in", on); let _ = b.set_attribute("aria-label", if on { "Show the whole map" } else { "Zoom in" }); } }
+pub fn shown(id: &str, on: bool) { let b: HtmlElement = el(id); if b.hidden() == on { b.set_hidden(!on) } }
 pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
 pub fn speed(v: u32) { text("spd", &format!("{v}×")); let b: Element = el("bSpeed"); let _ = b.set_attribute("aria-label", &format!("Game speed {v} times. Tap to change")); let _ = b.class_list().toggle_with_force("fast", v > 1); }
 pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
@@ -148,7 +149,9 @@ impl App {
         let _ = el::<Element>("sheet").class_list().remove_1("on");
         let _ = el::<Element>("veil").class_list().remove_1("on");
         let _ = el::<Element>("hud").remove_attribute("inert");
-        if was == Sheet::Pause && self.paused { self.resume() }
+        // turning Rebirth down from the results goes on to the next song
+        if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
+        if matches!(was, Sheet::Pause | Sheet::Rebirth) && self.paused { self.resume() }
     }
     pub fn slot_sheet(&mut self, i: usize) {
         let Some(c) = self.sv.crew[i] else { return self.hire_sheet(i, false) };
@@ -213,15 +216,15 @@ impl App {
     }
     pub fn gyro_sheet(&mut self) {
         self.texts.remove("tal");
-        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>Ophanim</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Wheels within wheels, around an eye that never loses the song. While they turn, the tone holds. Malformed notes that reach them knock them off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Followers</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
-            20 + 6 * (self.sv.heart - 1), fmt(self.sv.fans), self.sv.mult(), fmt(heart_cost(self.sv.heart))));
+        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>Ophanim</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Wheels within wheels, around an eye that never loses the song. While they turn, the tone holds. Malformed notes that reach them knock them off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Followers</dt><dd class="num">{}, damage ×{}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
+            20 + 6 * (self.sv.heart - 1), fmt(self.sv.fans), times(self.sv.mult()), fmt(heart_cost(self.sv.heart))));
         self.refresh_prices();
     }
     fn setlist(&mut self) {
         let songs = self.songs.clone();
         let cards: String = songs.iter().enumerate().map(|(i, s)| {
             let locked = i > self.sv.un;
-            let line = if locked { format!("Clear {} to open", songs[i - 1].title()) } else { let rank = self.sv.rank(s.id).cur; format!("Rank {rank} \u{b7} Map {} \u{b7} {} BPM \u{b7} {}", crate::maps::step(rank).min(crate::maps::TOP) + 1, s.map.bpm.round(), mmss(s.map.dur)) };
+            let line = if locked { format!("Clear {} to open", songs[i - 1].title()) } else { let rank = self.sv.rank(s.id).cur; format!("Map {} \u{b7} Rank {rank}{} \u{b7} {} BPM \u{b7} {}", crate::maps::step(rank) + 1, if is_trial(rank) { " trial" } else { "" }, s.map.bpm.round(), mmss(s.map.dur)) };
             format!(r#"<button class="song" data-a="song" data-i="{i}" {} aria-current="{}"><canvas data-t="{i}"></canvas><span><b class="hz num" style="color:{}">{} Hz</b><b>{}</b><span class="sd">{}</span><span class="m num">{line}</span></span></button>"#,
                 if locked { "disabled" } else { "" }, !self.ended && Rc::ptr_eq(s, &self.song), hex(PALETTES[s.pal].c), s.hz, s.title(), s.said)
         }).collect();
@@ -244,32 +247,44 @@ impl App {
         let (name, rank, earned, kills, best) = (esc(self.song.title()), r.rank, r.earned + self.bonus, r.kills, r.best);
         let cur = self.sv.rank(self.song.id).cur;
         let same = Rc::ptr_eq(&next, &self.song);
-        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{} {news}</p><div class="stats num"><div><b>{}</b>starlight</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div><div class="bars">{bars}</div><div class="row"><button class="btn" data-a="next">{}<small id="cd" class="num"></small></button>{}<button class="btn alt" data-a="set">Setlist</button></div>"#,
+        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{} {news}</p><div class="stats num"><div><b>{}</b>starlight</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div><div class="bars">{bars}</div>{}<div class="row"><button class="btn" data-a="next">{}<small id="cd" class="num"></small></button>{}<button class="btn alt" data-a="set">Setlist</button></div>"#,
             if win { "In perfect tune" } else { "The tone was lost" },
-            if win { format!("{name} cleared at rank {rank}.") } else { format!("{name} drops to rank {cur}. Level up and take it again.") },
+            if win && is_trial(rank) { format!("You cleared the rank {rank} trial on {name}.") } else if win { format!("{name} cleared at rank {rank}.") } else if is_trial(rank) { format!("The rank {rank} trial holds. Level up and take it again.") } else { format!("{name} {} rank {cur}. Level up and take it again.", if cur < rank { "drops to" } else { "stays at" }) },
             fmt(earned),
+            if let Some(k) = self.sv.ready() { format!(r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="rebirth">Rebirth<small>Damage ×{}, on to map {}</small></button></div>"#, times(self.sv.rebirth_gain(k).1), k + 1) } else { String::new() },
             if !same { format!("Next: {}", esc(next.title())) } else if win { format!("Play rank {cur}") } else { "Try again".into() },
             if same { String::new() } else { format!(r#"<button class="btn alt" data-a="again">Same song, rank {cur}</button>"#) });
         self.texts.remove("cd");
         self.show(Sheet::Results, &html);
         self.next = Some(next);
-        self.countdown = Some(8.0);
+        self.countdown = Some(if win && is_trial(rank) && self.sv.ready().is_some() { 30.0 } else { 8.0 });
+    }
+    pub fn rebirth_sheet(&mut self) {
+        let Some(to) = self.sv.ready() else { return };
+        self.paused = true;
+        let _ = self.audio.el.pause();
+        let (f, mult) = self.sv.rebirth_gain(to);
+        let i = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song)).map_or(0, |i| (i + 1) % (self.sv.un + 1));
+        let gold = legacy(to, self.songs[i].pay, mult);
+        self.show(Sheet::Rebirth, &format!(r#"<div class="hd"><h2>Rebirth</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Let the geometry dissolve, and begin map {} far stronger.</p><dl><dt>Damage</dt><dd class="num">×{} → <b style="color:var(--gold)">×{}</b></dd><dt>Followers</dt><dd class="num">+{}</dd><dt>Begin with</dt><dd class="num">{} starlight</dd><dt>All songs</dt><dd class="num">start at rank {}</dd></dl></div></div><p>You keep your followers and open songs. Shapes, levels, talents, tuning and starlight are let go.</p><div class="row"><button class="btn gold" data-a="reborn">Begin map {}</button><button class="btn alt" data-a="close">Not yet</button></div>"#,
+            to + 1, times(self.sv.mult()), times(mult), fmt(f), fmt(gold), to * crate::maps::STEP + 1, to + 1));
     }
     fn pause_sheet(&mut self) {
         self.paused = true;
         let _ = self.audio.el.pause();
         let s: Settings = self.sv.set.clone();
-        let fans = fans_for(self.sv.total);
+        let (ready, goal) = (self.sv.ready(), (self.sv.maps + 1) * crate::maps::STEP);
         let sub = |t: &str| if t.is_empty() { String::new() } else { format!("<small>{t}</small>") };
         let range = |id: &str, l: &str, v: f64, lo: i32, hi: i32, st: i32, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="range" id="s-{id}" data-s="{id}" min="{lo}" max="{hi}" step="{st}" value="{v}">"#, sub(t));
         let check = |id: &str, l: &str, v: bool, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="checkbox" id="s-{id}" data-s="{id}" {}>"#, sub(t), if v { "checked" } else { "" });
         let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
-<h3>Rebirth</h3><p style="margin:4px 0 10px">Let the geometry dissolve and begin again. Your followers and open songs stay with you; starlight, levels, shapes, tuning and ranks return to nothing. Each follower adds 4% damage.</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates. The waves thicken each time too.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>At 2×, 4× and 8× every wave comes that many times over. The song keeps its pace, and the stage lasts as long as it does.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
+<h3>Rebirth</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>At 2×, 4× and 8× every wave comes that many times over. The song keeps its pace, and the stage lasts as long as it does.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
-            if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 followers needed") } else { format!("Be reborn: +{} followers", fmt(fans)) }));
+            if ready.is_some() { format!("You are ready to leave map {} behind.", self.sv.maps + 1) } else { format!("Clear the rank {goal} trial on any song. Rebirth then carries {REBORN} times the damage into the next map.") },
+            if ready.is_none() { "disabled" } else { "" }, if ready.is_some() { "See what Rebirth brings".into() } else { format!("Opens at the rank {goal} trial") }));
     }
     fn action(&mut self, b: &HtmlElement) {
         let num = |k: &str| b.get_attribute(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -347,17 +362,17 @@ impl App {
                 self.gyro_sheet();
                 self.save();
             }
-            "rebirth" => {
-                if !sure("Tap again to be reborn") { return }
-                let s = &mut self.sv;
-                s.fans += fans_for(s.total);
-                s.tours += 1;
-                (s.gold, s.total, s.heart, s.crew, s.gyro) = (0.0, 0.0, 1, [None; SLOTS], [0; 3]);
-                s.ranks.values_mut().for_each(|r| r.cur = 1);
-                let msg = format!("Reborn, with {} followers beside you.", fmt(s.fans));
+            "rebirth" => self.rebirth_sheet(),
+            "reborn" => {
+                let Some(to) = self.sv.ready() else { return };
+                // on to the next song along, so a new life starts somewhere new
+                let i = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song)).map_or(0, |i| (i + 1) % (self.sv.un + 1));
+                let first = self.songs[i].clone();
+                self.sv.reborn(to, first.pay);
+                self.reborn = true;
                 self.save();
                 self.paused = false;
-                let first = self.songs[0].clone();
+                let msg = format!("{} starlight to begin with. Draw your first shape, free.", fmt(self.sv.gold));
                 self.play(first, Some(msg));
             }
             "wipe" => if sure("Tap again to erase") { self.wiped = true; Save::erase(); let _ = window().location().reload(); },
@@ -484,6 +499,7 @@ pub fn bind() {
     click("bSet", |a| a.setlist());
     click("bSpeed", |a| a.next_speed());
     click("bZoom", |a| a.toggle_zoom());
+    click("bReb", |a| a.rebirth_sheet());
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
     click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });

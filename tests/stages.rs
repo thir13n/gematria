@@ -18,7 +18,7 @@ fn play(map: &BeatMap, lay: Rc<Layout>, crew: &Crew, step: f64) -> Run {
 fn every_stage_has_waves_a_boss_and_ends_before_the_song() {
     for id in SONGS {
         let m = &maps()[id];
-        let p = plan(m, 0);
+        let p = plan(m, 0, false);
         assert!(p.waves.len() >= 4, "{id}");
         assert!(p.waves.iter().any(|w| w.boss), "{id} has no boss");
         assert!(p.spawns.iter().all(|s| m.beats[s.0 as usize] / 1000.0 < m.dur - 8.0), "{id} spawns too late");
@@ -47,7 +47,7 @@ fn every_map_has_room_for_its_circles() {
     for step in 0..=maps::TOP { for i in 0..maps::COUNT { for wide in [false, true] {
         let lay = maps::build(i, wide, step);
         let (near, eye, gap) = if step == 0 { (127.0, 244.0, 185.0) } else { (155.0, 262.0, 238.0) };
-        assert_eq!(lay.slots.len(), maps::circles(step));
+        assert_eq!(lay.slots.len(), maps::circles(i, step));
         assert_eq!(lay.slots.len() + lay.shut.len(), if step == 0 { 9 } else { 18 });
         for (n, s) in lay.slots.iter().enumerate() {
             let to_staff = lay.tracks.iter().flatten().map(|p| (p.x - s.0).hypot(p.y - s.1)).fold(f64::MAX, f64::min);
@@ -56,6 +56,11 @@ fn every_map_has_room_for_its_circles() {
             assert!((lay.heart.0 - s.0).hypot(lay.heart.1 - s.1) > eye, "map {i}: circle {n} crowds the Ophanim");
             for (m, o) in lay.slots.iter().enumerate().skip(n + 1) { assert!((o.0 - s.0).hypot(o.1 - s.1) > gap, "map {i}: circles {n} and {m} touch") }
         }
+        // figures with two matching halves keep them matching at every step
+        if step > 0 && matches!(i, 2 | 4 | 5 | 6 | 9) { for s in &lay.slots {
+            let twin = if wide && matches!(i, 2 | 4 | 9) { (s.0, 2.0 * lay.heart.1 - s.1) } else { (2.0 * lay.heart.0 - s.0, s.1) };
+            assert!(lay.slots.iter().any(|o| (o.0 - twin.0).hypot(o.1 - twin.1) < 2.0), "step {step} map {i}: a circle has lost its twin");
+        } }
         for t in &lay.tracks { let e = t.last().unwrap(); assert!((lay.heart.0 - e.x).hypot(lay.heart.1 - e.y) < 135.0, "map {i}: a track misses the Ophanim") }
     } } }
 }
@@ -106,7 +111,7 @@ fn fast_forward_multiplies_the_waves_and_keeps_the_song() {
             while t < m.dur { if jump { r.pace([1, 2, 4, 8][(t / 7.0) as usize % 4]) } else { r.pace(speed) } r.advance(crew, t); r.events.clear(); t += 1.0 / 60.0 }
             r
         };
-        let n = plan(m, 0).spawns.len() as u32;
+        let n = plan(m, 0, false).spawns.len() as u32;
         for k in [1, 2, 4, 8] {
             let r = go(k, &[None; SLOTS], false);
             assert_eq!(r.next_id, n * k, "{id} at {k}x");
@@ -192,7 +197,7 @@ fn every_fifth_rank_is_a_step_up() {
         let m = &maps()[id];
         let mut last = (0.0, 0);
         for step in 0..9 {
-            let p = plan(m, step);
+            let p = plan(m, step, false);
             let (cost, bosses) = (p.spawns.iter().map(|s| s.1.spec().cost).sum::<f64>(), p.waves.iter().filter(|w| w.boss).count());
             assert!(cost > last.0 && bosses >= last.1, "{id} step {step}: {cost} after {}", last.0);
             last = (cost, bosses);
@@ -200,4 +205,17 @@ fn every_fifth_rank_is_a_step_up() {
     }
     assert_eq!([1, 5, 6, 10, 11, 21, 26].map(maps::step), [0, 0, 1, 1, 2, 4, 5]);
     assert!(maps::growth(5).is_none() && maps::growth(6).is_some() && maps::growth(7).is_none() && maps::growth(41).is_some());
+}
+#[test]
+fn each_map_ends_on_a_trial_and_rebirth_pays_for_the_next() {
+    assert_eq!([4, 5, 6, 10].map(is_trial), [false, true, false, true]);
+    for map in 0..8 {
+        let r = map * maps::STEP;
+        // the trial is a far bigger jump than any other rank
+        assert!(grit(r + 5) / grit(r + 4) > 5.0 * grit(r + 4) / grit(r + 3));
+        // and Rebirth multiplies damage by the same amount every time
+        assert!((fan_mult(fans_at(map + 1)) / fan_mult(fans_at(map)) - REBORN).abs() < 1e-6 * REBORN);
+        assert!(legacy(map + 1, 1.0, fan_mult(fans_at(map + 1))) > legacy(map, 1.0, fan_mult(fans_at(map))));
+    }
+    for id in SONGS { let m = &maps()[id]; let boss = |t: bool| plan(m, 0, t).waves.iter().filter(|w| w.boss).count(); assert!(boss(true) > boss(false), "{id}") }
 }
