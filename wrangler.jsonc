@@ -7,7 +7,7 @@
   // Only /api/ reaches the Worker: it keeps accounts in one small database, and each week's leaderboard in another, made on first use
   "main": "./worker/index.ts",
   // The public id of the game's Google sign-in, from console.cloud.google.com/auth/clients. Not a secret. Empty hides the button.
-  "vars": { "GOOGLE_CLIENT": "" },
+  "vars": { "GOOGLE_CLIENT": "47215088670-rojoiqijev4jknhhkilmcrb1csjr4fg1.apps.googleusercontent.com" },
   "durable_objects": { "bindings": [{ "name": "BOARD", "class_name": "Board" }, { "name": "ACCOUNTS", "class_name": "Accounts" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }, { "tag": "v2", "new_sqlite_classes": ["Accounts"] }],
   // Cloudflare makes the DNS record and certificate itself; monstrdev.com must be a zone in the same account
