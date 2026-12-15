@@ -11,8 +11,9 @@ const OLD_KEY: &str = "kanade.save.v1";
 pub struct Rank { pub cur: u32, pub best: u32 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool }
-impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
+pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool, /// shows the speed button, which is only for trying things out
+    pub testing: bool }
+impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true, testing: false } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
@@ -31,7 +32,7 @@ impl Save {
         s.un = s.un.min(8);
         // songs added since this save: whoever has cleared the old last stage goes straight on
         if s.un == 5 && s.ranks.get("techno").is_some_and(|r| r.best > 0) { s.un = 6 }
-        if ![1, 2, 4, 8].contains(&s.set.speed) { s.set.speed = 1 }
+        if !s.set.testing || ![1, 2, 4, 8].contains(&s.set.speed) { s.set.speed = 1 }
         s.heart = s.heart.max(1);
         for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1); if c.tal.iter().any(|t| *t > 3) || c.tal.iter().map(|t| *t as u32).sum::<u32>() > c.points() { c.tal = [0; 3] } }
         s.gyro = s.gyro.map(|g| g.min(3));

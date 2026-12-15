@@ -69,7 +69,7 @@ pub struct App {
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
     pub lay: Rc<Layout>, lays: HashMap<(usize, bool, u32), Rc<Layout>>, /// which step of its growth the stage is on
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
-    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, /// the next stage is the first of a new life
+    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, taps: Vec<f64>, /// the next stage is the first of a new life
     pub reborn: bool, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
@@ -106,13 +106,14 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
     ui::pressed("bAuto", a.sv.set.auto);
     ui::speed(a.sv.set.speed);
+    ui::shown("bSpeed", a.sv.set.testing);
     let start: HtmlElement = el("start");
     start.set_text_content(Some(if a.sv.hired() > 0 { "Resume the tone" } else { "Spin it up" }));
     start.remove_attribute("disabled")?;
@@ -340,6 +341,20 @@ impl App {
         self.hint_at = (self.sv.hired() == 0).then(|| now() + 1.2);
     }
     pub fn sim_time(&self) -> f64 { (self.est - self.sv.set.sync / 1000.0).max(0.0) }
+    /// Five quick taps on the song's name bring out the speed button, or put it away
+    pub fn name_tap(&mut self) {
+        let n = now();
+        self.taps.retain(|t| n - t < 2.0);
+        self.taps.push(n);
+        if self.taps.len() < 5 { return }
+        self.taps.clear();
+        self.sv.set.testing = !self.sv.set.testing;
+        self.sv.set.speed = 1;
+        ui::speed(1);
+        ui::shown("bSpeed", self.sv.set.testing);
+        self.toast(if self.sv.set.testing { "Testing on: the speed button is out." } else { "Testing off: back to normal speed." });
+        self.save();
+    }
     /// 1, 2, 4, 8 and round again
     pub fn next_speed(&mut self) {
         self.sv.set.speed = if self.sv.set.speed >= 8 { 1 } else { self.sv.set.speed * 2 };
