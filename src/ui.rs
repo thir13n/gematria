@@ -9,7 +9,7 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
 
@@ -21,6 +21,7 @@ pub fn css_var(k: &str, c: u32) { let _ = doc().document_element().unwrap().unch
 pub fn progress(v: f64) { let _ = el::<HtmlElement>("lb").style().set_property("transform", &format!("scaleX({v})")); }
 pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none()); if let Some(t) = t { text("lt", t); progress(0.0) } }
 /// Show on the button whether a tap zooms in or out
+pub fn start_label(s: &Save) { text("start", if s.hired() > 0 { "Resume the tone" } else { "Spin it up" }) }
 pub fn zoomed(on: bool) { let b: Element = el("bZoom"); if b.class_list().contains("in") != on { let _ = b.class_list().toggle_with_force("in", on); let _ = b.set_attribute("aria-label", if on { "Show the whole map" } else { "Zoom in" }); } }
 pub fn shown(id: &str, on: bool) { let b: HtmlElement = el(id); if b.hidden() == on { b.set_hidden(!on) } }
 pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
@@ -40,7 +41,7 @@ pub async fn sleep(ms: i32) {
 fn shapes_of(p: &crate::weekly::Plant) -> Vec<Option<Shape>> { p.crew.iter().map(|k| (*k > 0).then(|| Shape::ALL[(*k as usize - 1) % 9])).collect() }
 fn time_left() -> String { let h = (crate::weekly::left(js_sys::Date::now()) / 3_600_000.0).ceil() as u32; if h >= 48 { format!("{} days left", h / 24) } else { format!("{h} hours left") } }
 fn week_date(w: u32) -> String { let d = js_sys::Date::new(&((w as f64 * 7.0 + 4.0) * 86_400_000.0).into()); let m = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.get_utc_month() as usize]; format!("{} {m} {}", d.get_utc_date(), d.get_utc_full_year()) }
-fn esc(s: &str) -> String { s.chars().map(|c| if "&<>\"'".contains(c) { format!("&#{};", c as u32) } else { c.to_string() }).collect() }
+pub fn esc(s: &str) -> String { s.chars().map(|c| if "&<>\"'".contains(c) { format!("&#{};", c as u32) } else { c.to_string() }).collect() }
 fn ctx2d(c: &HtmlCanvasElement) -> CanvasRenderingContext2d { c.get_context("2d").unwrap().unwrap().unchecked_into() }
 fn fit_canvas(c: &HtmlCanvasElement) -> (f64, f64, f64) {
     let d = window().device_pixel_ratio().min(2.0);
@@ -107,7 +108,7 @@ fn thumb(c: &HtmlCanvasElement, s: &Song) {
 }
 
 const STAR: &str = r#"<svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg>"#;
-const CLOSE: &str = r#"<button class="x" data-a="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>"#;
+pub const CLOSE: &str = r#"<button class="x" data-a="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>"#;
 const BANDS: [&str; 3] = ["bass", "mids", "treble"];
 fn cost_n(l: u32, n: u32) -> f64 { (0..n).map(|i| lvl_cost(l + i)).sum() }
 fn max_n(l: u32, gold: f64) -> u32 { let (mut n, mut c) = (0, 0.0); while n < 500 && c + lvl_cost(l + n) <= gold { c += lvl_cost(l + n); n += 1 } n }
@@ -125,7 +126,7 @@ fn branch_cards(all: &[Branch; 3], have: [u8; 3], can: impl Fn(usize) -> bool, p
 }
 
 impl App {
-    fn show(&mut self, s: Sheet, html: &str) {
+    pub fn show(&mut self, s: Sheet, html: &str) {
         let e: HtmlElement = el("sheet");
         self.sheet = Some(s);
         e.set_inner_html(html);
@@ -147,6 +148,7 @@ impl App {
         let _ = e.focus();
     }
     pub fn close(&mut self) {
+        if self.sheet == Some(Sheet::Account) && !self.account_closing() { return }
         let Some(was) = self.sheet.take() else { return };
         self.ports.clear();
         self.countdown = None;
@@ -156,10 +158,11 @@ impl App {
         // leaving the challenge or a poster from its results goes back to the setlist's song
         // except that someone's map, opened from the leaderboard, goes back to the leaderboard
         if was == Sheet::Poster && self.peeking { self.peeking = false; return self.week_sheet() }
+        if was == Sheet::Account && !self.wiped { let from = self.account_from(); if from == Some(Sheet::Week) || (self.ended && self.song.week) { return self.week_sheet() } if self.ended { return self.home_song() } }
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
-        if matches!(was, Sheet::Pause | Sheet::Rebirth | Sheet::Week | Sheet::Poster) && self.paused { self.resume() }
+        if matches!(was, Sheet::Pause | Sheet::Rebirth | Sheet::Week | Sheet::Poster | Sheet::Account) && self.paused { self.resume() }
     }
     pub fn slot_sheet(&mut self, i: usize) {
         let Some(c) = self.sv.crew[i] else { return self.hire_sheet(i, false) };
@@ -324,13 +327,13 @@ impl App {
     pub fn show_board(&mut self, b: Option<crate::board::Board>) {
         let Some(at) = doc().get_element_by_id("lead") else { return };
         let Some(b) = b else { at.set_inner_html(r#"<p>The leaderboard is at <a href="https://gematria.monstrdev.com" target="_blank" rel="noopener">gematria.monstrdev.com</a>. If that is where you are, it cannot be reached right now.</p>"#); return };
-        let line = |r: &crate::board::Row, n: u32, i: usize| format!(r#"<li{}><button data-a="peek" data-i="{i}"><b class="num">{n}</b>{}<span>{}{}</span><small class="num">Growth {}</small><strong class="num">{}</strong></button></li>"#, if r.me { r#" class="me""# } else { "" }, if i < 3 { format!(r#"<canvas id="lb{i}"></canvas>"#) } else { String::new() }, crate::board::called(r.name, r.tag), if r.me { " (you)" } else { "" }, r.gen + 1, fmt(r.score));
+        let line = |r: &crate::board::Row, n: u32, i: usize| format!(r#"<li{}><button data-a="peek" data-i="{i}"><b class="num">{n}</b>{}<span>{}{}</span><small class="num">Growth {}</small><strong class="num">{}</strong></button></li>"#, if r.me { r#" class="me""# } else { "" }, if i < 3 { format!(r#"<canvas id="lb{i}"></canvas>"#) } else { String::new() }, esc(&r.name), if r.me { " (you)" } else { "" }, r.gen + 1, fmt(r.score));
         let rows: String = b.rows.iter().take(20).enumerate().map(|(i, r)| line(r, i as u32 + 1, i)).collect();
         // someone further down still sees where they stand
         let mine = match (&b.mine, b.rank) { (Some(m), Some(n)) if n > 20 => format!(r#"<ol class="lead">{}</ol>"#, line(m, n, 99)), _ => String::new() };
-        at.set_inner_html(&format!(r#"{}<p>You play as <b>{} {}</b>. <button class="link" data-a="rename">Change name</button></p>"#,
+        at.set_inner_html(&format!(r#"{}{}"#,
             if b.rows.is_empty() { "<p>No scores yet this week. Yours could be the first.</p>".into() } else { format!(r#"<p>{} {} so far. Tap anyone to see the map they grew.</p><ol class="lead">{rows}</ol>{mine}"#, fmt(b.total as f64), if b.total == 1 { "player" } else { "players" }) },
-            crate::board::FIRST[self.sv.name[0] % 24], crate::board::LAST[self.sv.name[1] % 24]));
+            if self.cloud.signed_in() { format!(r#"<p>You play as <b>{}</b>. <button class="link" data-a="account">Your account</button></p>"#, esc(&self.cloud.meta.name)) } else { r#"<div class="row" style="margin-top:12px"><button class="btn alt" data-a="account">Sign in or create an account<small>To play for a place here</small></button></div>"#.into() }));
         Self::paint_soon(b.rows.iter().take(3).enumerate().map(|(i, r)| (format!("lb{i}"), crate::weekly::Plant { week: b.week, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() }, false)).collect());
         self.board = Some(b);
     }
@@ -349,19 +352,19 @@ impl App {
         let Some((r, w)) = self.board.as_ref().and_then(|b| Some((if i == 99 { b.mine.clone()? } else { b.rows.get(i)?.clone() }, b.week))) else { return };
         let s = self.week_song(w);
         let p = crate::weekly::Plant { week: w, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() };
-        let who = crate::board::called(r.name, r.tag);
+        let who = r.name.clone();
         let lay = self.grow(&s, (p.seed, p.gen.min(crate::organic::FULL), crate::weekly::twist(w).bonus()));
         let c = crate::poster::poster(&lay, &PALETTES[s.pal], &shapes_of(&p), &crate::poster::Sheet { title: s.title(), over: who.clone(), stats: vec![(fmt(r.score), "score".into()), (format!("{} of {}", r.gen + 1, crate::organic::FULL + 1), "growth".into()), (crate::weekly::tag(r.seed), "seed".into())], foot: format!("Week of {}. No two maps are alike.", week_date(w)) });
         self.poster_sheet(c, &who, if r.me { "Your map" } else { "Their map" });
         self.peeking = true;
     }
-    pub fn week_results(&mut self, win: bool, score: f64, record: bool, gen: u32, sent: bool) {
+    pub fn week_results(&mut self, win: bool, score: f64, record: bool, gen: u32, sent: Option<bool>) {
         let (kills, best) = self.run.as_ref().map_or((0, 0), |r| (r.kills, r.best));
         let p = self.sv.plant.clone();
         let grew = p.gen > gen;
         let line = if grew { let (a, b) = (crate::organic::stage(gen, crate::organic::Bonus::None), crate::organic::stage(gen + 1, crate::organic::Bonus::None)); let mut v = vec![]; if b.lanes > a.lanes { v.push("another ring of staff") } if b.gates > a.gates { v.push("a new gate") } if b.circles > a.circles { v.push("more circles") } if b.gifts > a.gifts { v.push("another gift") } format!("You held the tone, and your map grew: {}.", v.join(", ")) } else if win { "You held the tone on a fully grown map.".into() } else { "The tone was lost. Your map waits as it is.".to_string() };
         let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div>{}<div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="week">Leaderboard</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
-            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, if sent { r#"<p id="place" class="place" role="status">Finding your place…</p>"# } else { "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
+            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, match sent { Some(true) => r#"<p id="place" class="place" role="status">Finding your place…</p>"#, Some(false) => r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="account">Put this on the leaderboard<small>Takes a username and a tap</small></button></div>"#, None => "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
         self.show(Sheet::Results, &html);
         self.next = None;
         self.countdown = None;
@@ -406,9 +409,11 @@ impl App {
         let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
+<h3>Account</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn alt" data-a="account">{}</button></div>
 {}
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser only.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
+            if self.cloud.signed_in() { format!("You play as <b>{}</b>.", esc(&self.cloud.meta.name)) } else { "Progress is only on this device. An account keeps it safe and takes it anywhere.".into() }, if self.cloud.signed_in() { "Your account" } else { "Sign in or create an account" },
             if self.song.week { r#"<h3>Weekly challenge</h3><div class="row"><button class="btn alt" data-a="home">Leave the challenge</button></div>"#.to_string() } else { format!(r#"<h3>Rebirth</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>"#,
             if ready.is_some() { format!("You are ready to leave map {} behind.", self.sv.maps + 1) } else { format!("Clear the rank {goal} trial on any song. Rebirth then carries {REBORN} times the damage into the next map.") },
             if ready.is_none() { "disabled" } else { "" }, if ready.is_some() { "See what Rebirth brings".into() } else { format!("Opens at the rank {goal} trial") }) }));
@@ -507,11 +512,8 @@ impl App {
             "home" => self.home_song(),
             "poster" => self.week_poster(num("data-i")),
             "peek" => self.peek(num("data-i")),
-            "rename" => {
-                self.sv.name = [(js_sys::Math::random() * 24.0) as usize % 24, (js_sys::Math::random() * 24.0) as usize % 24];
-                self.save();
-                crate::board::rename(self.sv.name, self.sv.plant.week);
-            }
+            "account" => self.account_sheet(),
+            a if a.starts_with("acc-") => self.account_action(a),
             "mapposter" => self.song_poster(),
             "reseed" => if sure("Tap again to start over") {
                 let p = &mut self.sv.plant;
@@ -519,7 +521,7 @@ impl App {
                 self.save();
                 self.week_sheet();
             },
-            "wipe" => if sure("Tap again to erase") { self.wiped = true; Save::erase(); let _ = window().location().reload(); },
+            "wipe" => if sure("Tap again to erase") { self.wipe() },
             _ => {}
         }
     }
@@ -588,7 +590,8 @@ impl App {
     fn key(&mut self, e: &KeyboardEvent) {
         let k = e.key();
         if k == "Escape" && self.sheet.is_some_and(|s| s != Sheet::Results) { return self.close() }
-        if self.title { return }
+        if k == "Enter" && self.sheet == Some(Sheet::Account) && self.submit() { return e.prevent_default() }
+        if self.title && self.sheet.is_none() { return }
         if k == "Escape" { self.moving = None; self.drag = None }
         let active = doc().active_element();
         if self.sheet.is_some() {
@@ -618,6 +621,8 @@ impl App {
             _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { if let Some(from) = self.moving.take() { self.trade(from, n - 1, None) } else { self.slot_sheet(n - 1) } },
         }
     }
+    /// Something is happening that is worth saving. Whatever is done while paused saves itself.
+    fn busy_now(&self) -> bool { self.playing && !self.paused }
     fn leave_title(&mut self) { self.audio.unlock(self.sv.set.music, self.sv.set.sfx) }
     fn home_song(&mut self) { let s = self.songs.iter().find(|s| s.id == self.sv.song).unwrap_or(&self.songs[0]).clone(); self.play(s, None) }
     fn start(&mut self) {
@@ -648,6 +653,7 @@ pub fn bind() {
     click("bZoom", |a| a.toggle_zoom());
     click("bReb", |a| a.rebirth_sheet());
     click("week", |a| a.week_sheet());
+    click("who", |a| a.account_sheet());
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
     click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });
@@ -675,8 +681,8 @@ pub fn bind() {
     });
     on::<KeyboardEvent>(&win, "keydown", |e| { app(|a| a.key(&e)); });
     on::<Event>(&win, "resize", |_| { app(|a| a.resize()); });
-    on::<Event>(&win, "pagehide", |_| { app(|a| a.save()); });
-    on::<Event>(&doc(), "visibilitychange", |_| { app(|a| { a.save(); a.audio.resume() }); });
+    on::<Event>(&win, "pagehide", |_| { app(|a| if !a.title { if a.busy_now() { a.save() } a.push_new() }); });
+    on::<Event>(&doc(), "visibilitychange", |_| { app(|a| { if !hidden() { a.cloud_back(); a.audio.resume() } else if !a.title { if a.busy_now() { a.save() } a.push_new() } }); });
 
     // with the tab in the background the song keeps playing and the rules keep running
     let mut last = now();
@@ -687,7 +693,7 @@ pub fn bind() {
     });
     let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(bg.as_ref().unchecked_ref(), 400);
     bg.forget();
-    let sv = Closure::<dyn FnMut()>::new(|| { app(|a| if !a.title { a.save() }); });
+    let sv = Closure::<dyn FnMut()>::new(|| { app(|a| { if !a.title && a.busy_now() { a.save() } a.cloud_tick() }); });
     let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(sv.as_ref().unchecked_ref(), 10_000);
     sv.forget();
 

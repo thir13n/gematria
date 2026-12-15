@@ -269,3 +269,24 @@ fn the_leaderboard_server_agrees_with_the_game() {
         assert!(most >= top && most < top * 1.12, "{id}: the server allows {most}, the game could reach {top:.0}");
     }
 }
+
+#[test]
+fn saves_settle_without_losing_anything() {
+    use gematria::sync::{settle, Here, There, Verdict::*};
+    let h = |same, blank, rev, n| Here { same, blank, rev, n };
+    let t = |rev, mine, heard| There { rev, mine, heard };
+    // a brand new account takes whatever the guest had
+    assert_eq!(settle(&h(false, false, 0, 40), &t(0, false, 0)), Send);
+    // signing in on a fresh device, and on one with progress of its own
+    assert_eq!(settle(&h(false, true, 0, 1), &t(9, false, 0)), Take);
+    assert_eq!(settle(&h(false, false, 0, 40), &t(9, false, 0)), Ask);
+    // this device belonged to someone else: their save must not pass as this account's
+    assert_eq!(settle(&h(false, false, 9, 40), &t(9, true, 40)), Ask);
+    // only this device has saved, even if the last answer never came back
+    assert_eq!(settle(&h(true, false, 9, 50), &t(9, true, 48)), Send);
+    assert_eq!(settle(&h(true, false, 9, 50), &t(11, true, 50)), Send);
+    // another device went on from everything this one had sent
+    assert_eq!(settle(&h(true, false, 9, 50), &t(12, false, 50)), Take);
+    // both went on
+    assert_eq!(settle(&h(true, false, 9, 53), &t(12, false, 50)), Ask);
+}

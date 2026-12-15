@@ -77,3 +77,9 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:700;min-height:44px;d
 .lead .me button{outline:2px solid var(--gold);outline-offset:-2px}.lead li:first-child:not(:only-child) button>b{color:var(--gold)}
 .link{color:var(--gold);text-decoration:underline;text-underline-offset:3px;min-height:44px;padding:0 6px;font-weight:700}#sheet a{color:var(--gold)}#sheet a.btn{color:#0b0814}.place{border:2px solid var(--gold);border-radius:12px;padding:10px 14px;font-weight:700}#sheet .place{color:var(--paper)}
 #sheet .row+h3,#lead+h3{margin-top:26px}.place{margin:14px 0}
+.field{display:block;font-weight:700;margin:12px 0}.field input{display:block;width:100%;margin-top:6px;min-height:52px;font:700 18px/1.2 inherit;font-family:inherit;color:var(--paper);background:var(--ink2);border:1.5px solid var(--dim);border-radius:12px;padding:0 14px}.field input:focus-visible{outline:3px solid var(--gold);outline-offset:1px}
+.anote{min-height:1.5em;margin:0 0 10px}#sheet .anote{color:var(--gold);font-weight:700}#sheet .fine{font-size:15px;margin-top:12px}
+#sheet .code{font-size:clamp(17px,5.2vw,22px);font-weight:800;letter-spacing:.04em;color:var(--paper);background:var(--ink2);border:2px solid var(--gold);border-radius:12px;padding:16px 12px;margin:14px 0 8px;text-align:center;user-select:all;-webkit-user-select:all}
+.pick{display:block;width:100%;text-align:left;background:var(--ink2);border:1.5px solid var(--ac);border-radius:14px;padding:14px 16px;margin-top:10px;transition:transform var(--fast) var(--out)}.pick:active{transform:scale(.98)}.pick b{display:block;font-size:18px}.pick span{display:block}.pick small{color:var(--dim);font-size:14px}
+#title .link{background:#0b0814d9;border-radius:12px;padding:0 14px}
+#sheet p+.row{margin-top:12px}#sheet .anote+.row{margin-top:0}#sheet .anote:empty{min-height:.4em}#sheet .fine+h3{margin-top:24px}#sheet h3+.row{margin-top:8px}

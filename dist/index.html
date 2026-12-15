@@ -11,7 +11,7 @@
 </head><body>
 <canvas id="cv" aria-label="Stage. Tap on the beat to strike. Tap a circle to open its shape."></canvas>
 <section id="title" class="in"><h1>Gematria<span>Keep it spinning until the song’s last note.</span></h1>
-<div class="go"><button class="btn" id="start" disabled>Loading</button><button class="btn alt" id="week">Weekly challenge</button><p id="intro">Malformed notes crawl up the staff. Sacred shapes fire on the beat. Best with sound on.</p></div></section>
+<div class="go"><button class="btn" id="start" disabled>Loading</button><button class="btn alt" id="week">Weekly challenge</button><button class="link" id="who">Sign in or create an account</button><p id="intro">Malformed notes crawl up the staff. Sacred shapes fire on the beat. Best with sound on.</p></div></section>
 <div id="hud" hidden>
 <div id="top"><div class="in"><div id="hp" class="num" aria-label="Ophanim balance"><svg viewBox="0 0 24 24"><path d="M12 21C4 15 2 11 2 7.500A5.300 5.300 0 0 1 12 5a5.300 5.300 0 0 1 10 2.500C22 11 20 15 12 21z"/></svg><span id="hpv">20</span></div><div id="sn"></div><div id="gold" class="num"><svg class="star" viewBox="0 0 24 24"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg><span id="gv">0</span></div>
 <canvas id="tl" aria-hidden="true"></canvas><div id="wv"><span id="w1"></span><span id="w2" class="num"></span></div></div></div>
@@ -38,6 +38,27 @@ window.gemShare = async (b, name) => {
     b.onclick = () => navigator.share({ files: [f], title: 'My Gematria map' }).catch(() => {});
   } catch { /* saving still works */ }
 };
+// Passkeys: make one, or sign in with one. The game sends plain text; the browser wants buffers.
+const enc = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+const dec = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+window.gemPass = async (what, json) => {
+  const o = JSON.parse(json);
+  if (!window.PublicKeyCredential || !navigator.credentials) throw 'This browser cannot use passkeys. Open the game in Safari, Chrome, Edge or Firefox.';
+  try {
+    if (what === 'make') {
+      const c = await navigator.credentials.create({ publicKey: { challenge: dec(o.challenge), rp: o.rp, user: { ...o.user, id: dec(o.user.id) }, pubKeyCredParams: o.algs.map(alg => ({ type: 'public-key', alg })), authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' }, attestation: 'none', timeout: 120000 } });
+      const r = c.response;
+      return JSON.stringify({ id: enc(c.rawId), client: enc(r.clientDataJSON), auth: enc(r.getAuthenticatorData()), spki: enc(r.getPublicKey()), alg: r.getPublicKeyAlgorithm() });
+    }
+    const c = await navigator.credentials.get({ publicKey: { challenge: dec(o.challenge), rpId: o.rp, userVerification: 'required', timeout: 120000 } });
+    const r = c.response;
+    return JSON.stringify({ id: enc(c.rawId), client: enc(r.clientDataJSON), auth: enc(r.authenticatorData), sig: enc(r.signature) });
+  } catch (e) {
+    console.warn(e);
+    throw e?.name === 'NotAllowedError' ? 'No passkey was used. Try again when you are ready.' : e?.name === 'NotSupportedError' || e?.name === 'ConstraintError' ? 'This device needs a screen lock, such as a PIN or fingerprint, before it can make a passkey.' : 'The passkey did not work. Please try again.';
+  }
+};
+window.gemCopy = t => navigator.clipboard.writeText(t).then(() => 'Copied.', () => 'Could not copy. Press and hold the code to select it.').then(m => { const n = document.getElementById('anote'); if (n) n.textContent = m; });
 init().catch(e => { console.error(e); document.getElementById('intro').textContent = 'The game could not load. Check your connection and reload the page.'; });
 </script>
 </body></html>

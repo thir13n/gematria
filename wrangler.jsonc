@@ -4,10 +4,10 @@
   "compatibility_date": "2026-12-01",
   // dist/ is built by build.sh and committed, so Cloudflare needs no Rust toolchain
   "assets": { "directory": "./dist" },
-  // Only /api/ reaches the Worker: it keeps the weekly leaderboard, one small database per week, made on first use
+  // Only /api/ reaches the Worker: it keeps accounts in one small database, and each week's leaderboard in another, made on first use
   "main": "./worker/index.ts",
-  "durable_objects": { "bindings": [{ "name": "BOARD", "class_name": "Board" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }],
+  "durable_objects": { "bindings": [{ "name": "BOARD", "class_name": "Board" }, { "name": "ACCOUNTS", "class_name": "Accounts" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }, { "tag": "v2", "new_sqlite_classes": ["Accounts"] }],
   // Cloudflare makes the DNS record and certificate itself; monstrdev.com must be a zone in the same account
   "routes": [{ "pattern": "gematria.monstrdev.com", "custom_domain": true }]
 }

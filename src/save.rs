@@ -20,11 +20,11 @@ impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: t
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub fans: f64, pub tours: u32, /// maps climbed by Rebirth: every song starts on this one
     pub maps: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings, /// this player's own seed, the week's map, and maps from weeks gone by
-    pub seed: u32, pub plant: Plant, pub garden: Vec<Plant>, /// this browser's secret for the leaderboard, and the name it goes by there
-    pub key: String, pub name: [usize; 2] }
+    pub seed: u32, pub plant: Plant, pub garden: Vec<Plant>, /// how many times this browser has saved, so the account can tell which save came last
+    pub n: u64 }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3] }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], key: String::new(), name: [usize::MAX; 2] } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0 } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -33,7 +33,11 @@ fn store() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()
 impl Save {
     pub fn load(calm: bool) -> Self {
         let read = |k: &str| store()?.get_item(k).ok()?.and_then(|s| serde_json::from_str::<Save>(&s).ok());
-        let mut s = read(KEY).or_else(|| read(OLD_KEY)).unwrap_or_else(|| Save { set: Settings { calm, ..Default::default() }, ..Default::default() });
+        read(KEY).or_else(|| read(OLD_KEY)).unwrap_or_else(|| Save { set: Settings { calm, ..Default::default() }, ..Default::default() }).tidy()
+    }
+    /// Bring a save from anywhere, or any time, up to date
+    pub fn tidy(mut self) -> Self {
+        let s = &mut self;
         s.un = s.un.min(8);
         // songs added since this save: whoever has cleared the old last stage goes straight on
         if s.un == 5 && s.ranks.get("techno").is_some_and(|r| r.best > 0) { s.un = 6 }
@@ -42,14 +46,20 @@ impl Save {
         for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1); if c.tal.iter().any(|t| *t > 3) || c.tal.iter().map(|t| *t as u32).sum::<u32>() > c.points() { c.tal = [0; 3] } }
         s.gyro = s.gyro.map(|g| g.min(3));
         while s.seed == 0 { s.seed = (js_sys::Math::random() * u32::MAX as f64) as u32 }
-        if s.name.iter().any(|n| *n > 23) { s.name = [s.seed as usize % 24, (s.seed / 24) as usize % 24] }
         s.season();
-        s
+        self
     }
     pub fn store(&mut self) {
         self.last = js_sys::Date::now();
-        if let (Some(st), Ok(j)) = (store(), serde_json::to_string(self)) { let _ = st.set_item(KEY, &j); }
+        self.n += 1;
+        self.keep()
     }
+    /// Write it down as it is
+    pub fn keep(&self) { if let (Some(st), Ok(j)) = (store(), serde_json::to_string(self)) { let _ = st.set_item(KEY, &j); } }
+    /// Nothing worth keeping yet
+    pub fn blank(&self) -> bool { self.total == 0.0 && self.tours == 0 && self.plant.tries == 0 && self.garden.is_empty() }
+    /// Sound and display settings suit a device, not a person, so they stay behind
+    pub fn for_cloud(&self) -> serde_json::Value { serde_json::to_value(Save { set: Settings::default(), ..self.clone() }).unwrap_or_default() }
     /// When the week turns, last week's map goes to the garden and a new seed is planted
     pub fn season(&mut self) {
         let w = week_of(js_sys::Date::now());

@@ -18,7 +18,9 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/maps.rs` | Maps per song: staff paths and circles cut from its figure, growing every 5 ranks (9 circles, then 12 up to 18, then further gates). Each map ends on a trial, and Rebirth carries ten times the damage into the next |
 | `src/organic.rs` | Maps grown from a song and a seed, for the weekly challenge and players' own files |
 | `src/weekly.rs` | The weekly challenge: calendar, songs, twists, scoring |
-| `src/board.rs`, `worker/index.ts` | The weekly leaderboard: the game's side, and the Cloudflare Worker that keeps it |
+| `src/board.rs`, `worker/board.ts` | The weekly leaderboard: the game's side and the server's |
+| `src/cloud.rs`, `src/sync.rs`, `worker/accounts.ts`, `worker/passkey.ts` | Accounts and progress that follows the player: passkeys, recovery codes, and which save wins when two devices differ |
+| `worker/index.ts` | The Cloudflare Worker: every `/api/` address |
 | `src/poster.rs` | A map as a picture to save or share |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
@@ -45,7 +47,11 @@ Run `./build.sh` and commit `dist/` with any change to the game.
 
 ## Deploy
 
-`wrangler.jsonc` serves `dist/` as static assets and runs `worker/index.ts` for `/api/`, which keeps each week's leaderboard in a Durable Object. Cloudflare creates the storage on deploy; there is nothing to set up. Try it locally with `npx wrangler dev`. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
+`wrangler.jsonc` serves `dist/` as static assets and runs `worker/index.ts` for `/api/`, which keeps accounts in one Durable Object and each week's leaderboard in another. Cloudflare creates the storage on deploy; there is nothing to set up. 
+
+To try the server locally, copy `wrangler.jsonc` without its `routes` line (with it, wrangler answers as gematria.monstrdev.com and passkeys fail on localhost), run `npx wrangler dev --port 8799 --local -c` with the copy, then `node tests/server.mjs http://localhost:8799`.
+
+Accounts hold a username, the public half of each passkey, a hash of the recovery code, and the game's save. No email and no password. Passkeys belong to `monstrdev.com`, so moving the game to another domain would strand them. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
 
 The game is also served from **gematria.monstrdev.com**. The route is in `wrangler.jsonc`; Cloudflare creates the DNS record and certificate on the first deploy, as long as monstrdev.com is a zone in the same account.
 

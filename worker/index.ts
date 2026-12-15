@@ -1,118 +1,181 @@
-// The weekly leaderboard. Everything under /api/ lands here; every other address is a file in dist/.
+// Everything under /api/ lands here; every other address is a file in dist/.
 //
-// Players are anonymous: the server hands each browser a random key, keeps only its hash, and names are picked from
-// two fixed word lists, so nothing anyone types is ever stored or shown. A score is accepted only for a run the server
-// saw start, after at least as long as the song lasts, and only up to what the song can be worth.
-import { DurableObject } from "cloudflare:workers";
+// Anyone can play without an account. An account is a username and a passkey, and adds two things: progress that
+// follows the player between devices, and a place on the weekly leaderboard.
+import { Accounts, type Person, type State } from "./accounts";
+import { Board } from "./board";
+import { fold, wrong } from "./names";
+import { ALGS, claimed, digest, made, random, signed, site } from "./passkey";
+export { Accounts, Board };
 
-interface Env { BOARD: DurableObjectNamespace<Board> }
-type Entry = { seed: number; gen: number; score: number; crew: number[]; name: [number, number] };
-type Row = { name: [number, number]; tag: number; seed: number; gen: number; score: number; crew: number[]; me: boolean };
+interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts> }
 
 // In the order the weeks run: seconds long, and the most a first-growth run could score, with a little to spare.
 // tests/stages.rs checks these against the game.
 const SONGS = [[219, 22400], [197, 19000], [166, 13600], [131, 13000], [148, 14600], [164, 17100], [138, 15000], [123, 11300]];
-const WORDS = 24;
 const FULL = 7;
-const DAY = 86_400_000;
+const DAY = 86_400_000, HOUR = 3_600_000, MINUTE = 60_000;
 const weekOf = (ms: number) => Math.floor((ms / DAY - 4) / 7);
-const TOP = 50;
 
-export class Board extends DurableObject<Env> {
-  sql = this.ctx.storage.sql;
-  seen = new Map<string, number[]>();
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS scores (player TEXT PRIMARY KEY, a INTEGER, b INTEGER, tag INTEGER, seed INTEGER, gen INTEGER, score INTEGER, crew TEXT, at INTEGER);
-      CREATE INDEX IF NOT EXISTS best ON scores (score DESC, at);
-      CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, player TEXT, at INTEGER);
-      CREATE INDEX IF NOT EXISTS age ON runs (at);`);
-  }
-  /** At most 40 requests a minute from one place; kept in memory only */
-  busy(who: string) {
-    const now = Date.now(), t = (this.seen.get(who) ?? []).filter((x) => now - x < 60_000);
-    t.push(now);
-    if (this.seen.size > 5000) this.seen.clear();
-    this.seen.set(who, t);
-    return t.length > 40;
-  }
-  begin(player: string) {
-    const now = Date.now(), id = crypto.randomUUID();
-    this.sql.exec("DELETE FROM runs WHERE at < ?", now - 3 * 3_600_000);
-    // one run at a time: starting again forgets the last
-    this.sql.exec("DELETE FROM runs WHERE player = ?", player);
-    this.sql.exec("INSERT INTO runs VALUES (?, ?, ?)", id, player, now);
-    return id;
-  }
-  finish(player: string, run: string, e: Entry, seconds: number) {
-    const r = this.sql.exec<{ at: number }>("SELECT at FROM runs WHERE id = ? AND player = ?", run, player).toArray()[0];
-    if (!r) return "unknown run";
-    if (Date.now() - r.at < (seconds - 6) * 1000) return "too soon";
-    this.sql.exec("DELETE FROM runs WHERE id = ?", run);
-    const tag = parseInt(player.slice(0, 8), 16) % 90 + 10;
-    this.sql.exec(`INSERT INTO scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (player) DO UPDATE SET
-        a = excluded.a, b = excluded.b, seed = excluded.seed, gen = excluded.gen, score = excluded.score, crew = excluded.crew, at = excluded.at
-        WHERE excluded.score > scores.score`, player, e.name[0], e.name[1], tag, e.seed, e.gen, e.score, JSON.stringify(e.crew), Date.now());
-    return null;
-  }
-  rename(player: string, n: [number, number]) { this.sql.exec("UPDATE scores SET a = ?, b = ? WHERE player = ?", n[0], n[1], player) }
-  top(player: string | null) {
-    type R = { player: string; a: number; b: number; tag: number; seed: number; gen: number; score: number; crew: string; at: number };
-    const show = (r: R): Row => ({ name: [r.a, r.b], tag: r.tag, seed: r.seed, gen: r.gen, score: r.score, crew: JSON.parse(r.crew), me: r.player === player });
-    const rows = this.sql.exec<R>("SELECT * FROM scores ORDER BY score DESC, at LIMIT ?", TOP).toArray();
-    const total = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM scores").one().n;
-    const mine = player ? this.sql.exec<R>("SELECT * FROM scores WHERE player = ?", player).toArray()[0] : undefined;
-    const rank = mine ? this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM scores WHERE score > ? OR (score = ? AND at < ?)", mine.score, mine.score, mine.at).one().n + 1 : null;
-    return { rows: rows.map(show), total, rank, mine: mine ? show(mine) : null };
-  }
-}
-
-const hash = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gematria:" + s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const int = (v: unknown, lo: number, hi: number): v is number => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
-const say = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+const say = (body: unknown, status = 200, cookie?: string) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", ...(cookie ? { "set-cookie": cookie } : {}) } });
+/** Account errors are written for the player and shown as they are */
 const no = (why: string, status = 400) => say({ error: why }, status);
+
+const COOKIE = "__Host-gematria";
+const stayFor = (token: string, seconds: number) => `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${seconds}`;
+
+/** Twenty letters and digits, none of them easy to misread: 100 bits, so it cannot be guessed */
+function newCode() {
+  const A = "ABCDEFGHJKMNPQRSTVWXYZ0123456789";
+  return [...crypto.getRandomValues(new Uint8Array(20))].map((b, i) => (i && i % 5 === 0 ? "-" : "") + A[b % 32]).join("");
+}
+const codeHash = (code: string) => digest("code:" + code.toUpperCase().replace(/[^A-Z0-9]/g, "").replaceAll("O", "0").replaceAll("I", "1").replaceAll("L", "1"));
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const path = new URL(req.url).pathname;
+    const url = new URL(req.url);
+    const path = url.pathname;
     if (!path.startsWith("/api/")) return new Response("Not found", { status: 404 });
     if (req.method !== "POST") return no("post only", 405);
     // the page itself is the only caller: no other site may post here from someone's browser
-    const from = req.headers.get("origin");
-    if (from && from !== new URL(req.url).origin) return no("wrong origin", 403);
+    if (req.headers.get("origin") !== url.origin) return no("wrong origin", 403);
     const text = await req.text();
-    if (text.length > 2000) return no("too long", 413);
+    if (text.length > (path === "/api/save" ? 60_000 : 8000)) return no("too long", 413);
     let m: Record<string, unknown>;
     try { m = JSON.parse(text || "{}") } catch { return no("not json") }
-    if (!m || typeof m !== "object") return no("not json");
+    if (!m || typeof m !== "object" || Array.isArray(m)) return no("not json");
+
+    const all = env.ACCOUNTS.get(env.ACCOUNTS.idFromName("all"));
+    const place = await digest("ip:" + (req.headers.get("cf-connecting-ip") ?? "local"));
+    const slow = (kind: string, most: number, span: number) => all.busy(`${kind}:${place}`, most, span);
+    if (await slow("any", 90, MINUTE)) return no("Too many requests. Wait a minute and try again.", 429);
+
+    const token = req.headers.get("cookie")?.split(/;\s*/).find((c) => c.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
+    const pass = token ? await digest("stay:" + token) : null;
+    const me: Person | null = pass ? await all.who(pass) : null;
     const now = weekOf(Date.now());
-    // a run may finish in the week after it began
-    const week = int(m.week, now - 1, now) ? m.week : now;
-    const key = typeof m.key === "string" && /^[0-9a-f-]{36}$/.test(m.key) ? m.key : null;
-    const board = env.BOARD.get(env.BOARD.idFromName(`week-${week}`));
-    if (await board.busy(await hash(req.headers.get("cf-connecting-ip") ?? "local"))) return no("slow down", 429);
-    const name = Array.isArray(m.name) && m.name.length === 2 && m.name.every((n) => int(n, 0, WORDS - 1)) ? m.name as [number, number] : null;
+    const board = (w: number) => env.BOARD.get(env.BOARD.idFromName(`week-${w}`));
+    const device = typeof m.device === "string" && /^[\w-]{8,40}$/.test(m.device) ? m.device : "none";
+
+    /** Sign someone in, and send back everything the game needs to pick up where they left off */
+    const enter = async (person: string, more: Record<string, unknown> = {}) => {
+      const t = random(32);
+      await all.stay(await digest("stay:" + t), person);
+      return say({ ...(await all.state(person, device)) as State, ...more }, 200, stayFor(t, 180 * 86_400));
+    };
+    const creation = async (id: string, name: string) => {
+      const challenge = random(32);
+      return { challenge, options: { challenge, rp: { id: site(url.hostname), name: "Gematria" }, user: { id, name, displayName: name }, algs: ALGS } };
+    };
+
     switch (path) {
-      case "/api/board": return say({ week, ...(await board.top(key && await hash(key))) });
-      case "/api/start": {
-        if (week !== now) return no("that week is over");
-        const k = key ?? crypto.randomUUID();
-        return say({ key: k, run: await board.begin(await hash(k)) });
+      // ---- accounts ----
+      case "/api/new": {
+        const bad = wrong(m.name);
+        if (bad) return no(bad);
+        const name = m.name as string;
+        if (await all.taken(name)) return no("That name is taken. Try another.", 409);
+        const id = random(24);
+        const c = await creation(id, name);
+        await all.ask(c.challenge, "new", id, name);
+        return say(c.options);
       }
-      case "/api/name": {
-        if (!key || !name) return no("bad name");
-        await board.rename(await hash(key), name);
-        return say({ ok: true });
+      case "/api/make": {
+        const k = await made(m, url);
+        const a = k && await all.answer(k.challenge, "new");
+        if (!k || !a?.person || !a.name) return no("That took too long or did not match. Please try again.");
+        if (await slow("make", 20, HOUR)) return no("Too many new accounts from here. Try again in an hour.", 429);
+        const code = newCode();
+        if (!await all.create(a.person, a.name, k.key, await codeHash(code))) return no("That name was just taken. Try another.", 409);
+        return enter(a.person, { code });
       }
-      case "/api/finish": {
+      case "/api/in": {
+        const challenge = random(32);
+        await all.ask(challenge, "in", null, null);
+        return say({ challenge, rp: site(url.hostname) });
+      }
+      case "/api/enter": {
+        const c = await claimed(m, url);
+        if (!c || !await all.answer(c, "in")) return no("That took too long. Please try again.");
+        const key = typeof m.id === "string" ? await all.key(m.id) : null;
+        if (!key) return no("That passkey does not belong to an account here. It may have been deleted.", 404);
+        const count = await signed(m, key, url);
+        if (count === null) return no("That passkey could not be checked. Please try again.", 403);
+        await all.used(key.id, count);
+        return enter(key.person);
+      }
+      case "/api/recover": {
+        if (await slow("recover", 10, 10 * MINUTE)) return no("Too many tries. Wait ten minutes.", 429);
+        const code = newCode();
+        const id = typeof m.name === "string" && typeof m.code === "string" ? await all.recover(m.name, await codeHash(m.code), await codeHash(code)) : null;
+        if (!id) return no("That username and code do not match.", 403);
+        return enter(id, { code });
+      }
+      case "/api/out": {
+        if (pass) await all.leave(pass);
+        return say({ ok: true }, 200, stayFor("", 0));
+      }
+      // ---- for someone signed in ----
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": {
+        if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
+        switch (path) {
+          case "/api/state": return say(await all.state(me.id, device));
+          case "/api/save": {
+            if (!int(m.n, 0, Number.MAX_SAFE_INTEGER) || !int(m.base, 0, Number.MAX_SAFE_INTEGER) || !m.save || typeof m.save !== "object") return no("bad save");
+            const rev = await all.keep(me.id, device, m.n, m.base, JSON.stringify(m.save));
+            return rev ? say({ rev }) : say(await all.state(me.id, device), 409);
+          }
+          case "/api/erase": {
+            const s = await all.state(me.id, device);
+            return say({ rev: await all.keep(me.id, device, 0, s?.rev ?? 0, null) });
+          }
+          case "/api/add": {
+            const c = await creation(me.id, me.name);
+            await all.ask(c.challenge, "add", me.id, null);
+            return say(c.options);
+          }
+          case "/api/added": {
+            const k = await made(m, url);
+            const a = k && await all.answer(k.challenge, "add");
+            if (!k || a?.person !== me.id || !await all.addKey(me.id, k.key)) return no("That passkey could not be added. Please try again.");
+            return say({ ok: true });
+          }
+          case "/api/code": {
+            const code = newCode();
+            await all.recode(me.id, await codeHash(code));
+            return say({ code });
+          }
+          case "/api/name": {
+            const bad = wrong(m.name);
+            if (bad) return no(bad);
+            if (await slow("name", 10, HOUR)) return no("That is a lot of names. Try again in an hour.", 429);
+            if (!await all.rename(me.id, m.name as string)) return no("That name is taken. Try another.", 409);
+            for (const w of [now, now - 1]) await board(w).rename(me.id, m.name as string);
+            return say({ name: m.name });
+          }
+          case "/api/delete": {
+            if (typeof m.name !== "string" || fold(m.name) !== fold(me.name)) return no("Type your username to delete the account.");
+            for (const w of [now, now - 1]) await board(w).remove(me.id);
+            await all.remove(me.id);
+            return say({ ok: true }, 200, stayFor("", 0));
+          }
+        }
+        break;
+      }
+      // ---- the weekly leaderboard ----
+      case "/api/board": case "/api/start": case "/api/finish": {
+        // a run may finish in the week after it began
+        const week = int(m.week, now - 1, now) ? m.week : now;
+        if (path === "/api/board") return say({ week, ...(await board(week).top(me?.id ?? null)) });
+        if (path === "/api/start") return week === now ? say({ run: await board(week).begin() }) : no("that week is over");
+        if (!me) return no("sign in first", 401);
         const [seconds, most] = SONGS[week % SONGS.length];
-        if (!key || !name || typeof m.run !== "string" || !int(m.seed, 0, 0xffff_ffff) || !int(m.gen, 0, FULL)) return no("bad entry");
+        if (typeof m.run !== "string" || !int(m.seed, 0, 0xffff_ffff) || !int(m.gen, 0, FULL)) return no("bad entry");
         if (!int(m.score, 1, Math.ceil(most * (1 + 0.5 * m.gen)))) return no("bad score");
         if (!Array.isArray(m.crew) || m.crew.length > 18 || !m.crew.every((c) => int(c, 0, 9))) return no("bad crew");
-        const me = await hash(key);
-        const why = await board.finish(me, m.run, { seed: m.seed, gen: m.gen, score: m.score, crew: m.crew as number[], name }, seconds);
-        if (why) return no(why, 409);
-        return say({ week, ...(await board.top(me)) });
+        const why = await board(week).finish(me, m.run, { seed: m.seed, gen: m.gen, score: m.score, crew: m.crew as number[] }, seconds);
+        return why ? no(why, 409) : say({ week, ...(await board(week).top(me.id)) });
       }
     }
     return no("no such thing", 404);

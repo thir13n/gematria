@@ -6,6 +6,7 @@ pub mod analysis;
 pub mod maps;
 pub mod organic;
 pub mod sim;
+pub mod sync;
 pub mod talents;
 pub mod weekly;
 
@@ -17,6 +18,8 @@ mod art;
 mod audio;
 #[cfg(target_arch = "wasm32")]
 mod board;
+#[cfg(target_arch = "wasm32")]
+mod cloud;
 #[cfg(target_arch = "wasm32")]
 mod gfx;
 #[cfg(target_arch = "wasm32")]
