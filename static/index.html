@@ -11,7 +11,7 @@
 </head><body>
 <canvas id="cv" aria-label="Stage. Tap on the beat to strike. Tap a circle to open its shape."></canvas>
 <section id="title" class="in"><h1>Gematria<span>Keep it spinning until the song’s last note.</span></h1>
-<div class="go"><button class="btn" id="start" disabled>Loading</button><p id="intro">Malformed notes crawl up the staff. Sacred shapes fire on the beat. Best with sound on.</p></div></section>
+<div class="go"><button class="btn" id="start" disabled>Loading</button><button class="btn alt" id="week">Weekly challenge</button><p id="intro">Malformed notes crawl up the staff. Sacred shapes fire on the beat. Best with sound on.</p></div></section>
 <div id="hud" hidden>
 <div id="top"><div class="in"><div id="hp" class="num" aria-label="Ophanim balance"><svg viewBox="0 0 24 24"><path d="M12 21C4 15 2 11 2 7.500A5.300 5.300 0 0 1 12 5a5.300 5.300 0 0 1 10 2.500C22 11 20 15 12 21z"/></svg><span id="hpv">20</span></div><div id="sn"></div><div id="gold" class="num"><svg class="star" viewBox="0 0 24 24"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg><span id="gv">0</span></div>
 <canvas id="tl" aria-hidden="true"></canvas><div id="wv"><span id="w1"></span><span id="w2" class="num"></span></div></div></div>
@@ -29,6 +29,15 @@
 <noscript>Gematria needs JavaScript and WebAssembly.</noscript>
 <script type="module">
 import init from './gematria.js';
+// Offer the poster to the phone's own share sheet, where there is one
+window.gemShare = async (b, name) => {
+  try {
+    const f = new File([await (await fetch(document.getElementById('pimg').src)).blob()], name, { type: 'image/png' });
+    if (!navigator.canShare?.({ files: [f] })) return;
+    b.hidden = false;
+    b.onclick = () => navigator.share({ files: [f], title: 'My Gematria map' }).catch(() => {});
+  } catch { /* saving still works */ }
+};
 init().catch(e => { console.error(e); document.getElementById('intro').textContent = 'The game could not load. Check your connection and reload the page.'; });
 </script>
 </body></html>

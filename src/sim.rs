@@ -130,9 +130,11 @@ impl Tower {
 }
 pub type Crew = [Option<Tower>; SLOTS];
 
-struct Rng(i32);
+/// Small and repeatable, so a seed always grows the same thing
+pub struct Rng(i32);
 impl Rng {
-    fn next(&mut self) -> f64 {
+    pub fn new(seed: u32) -> Self { Self(seed as i32) }
+    pub fn next(&mut self) -> f64 {
         let mut s = self.0;
         s = (s ^ ((s as u32 >> 15) as i32)).wrapping_mul(s | 1);
         s ^= s.wrapping_add((s ^ ((s as u32 >> 7) as i32)).wrapping_mul(s | 61));
@@ -169,7 +171,7 @@ pub fn plan(map: &BeatMap, step: u32, trial: bool) -> Plan {
     let n = map.e.len() as i64;
     let e: Vec<f64> = map.e.iter().map(|v| v / 99.0).collect();
     let bands = [ranks(&map.l), ranks(&map.m), ranks(&map.h)];
-    let mut rng = Rng(7);
+    let mut rng = Rng::new(7);
     let t = |i: i64| map.beats[(i.max(0) as usize).min(map.beats.len() - 1)] / 1000.0;
     let down = map.down as i64;
     let mut last = n - 1;
@@ -255,7 +257,21 @@ pub struct TrackPoint { pub x: f64, pub y: f64, pub nx: f64, pub ny: f64, /// 1 
 pub struct Layout { pub w: f64, pub h: f64, pub tracks: Vec<Vec<TrackPoint>>, /// open circles, then the ones still to come
     pub slots: Vec<(f64, f64)>, pub shut: Vec<(f64, f64)>, pub heart: (f64, f64), /// radius of the figure drawn beneath the staff, 0 for none
     pub under: f64, pub ease: f64, /// how many times longer the staff takes to walk than on a small map
-    pub pace: f64 }
+    pub pace: f64, /// what each circle does for the shape on it, and the places that act on passing notes
+    pub gifts: Vec<Option<Gift>>, pub marks: Vec<Mark>, at: (f64, f64) }
+/// Some circles help whoever stands on them
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gift { Lens, Amplifier, Echo }
+impl Gift {
+    pub fn name(self) -> &'static str { match self { Gift::Lens => "Lens", Gift::Amplifier => "Amplifier", Gift::Echo => "Echo" } }
+    pub fn what(self) -> &'static str { match self { Gift::Lens => "sees 30% further", Gift::Amplifier => "hits 50% harder", Gift::Echo => "repeats every shot at half strength" } }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MarkKind { /// notes linger here
+    Fermata, /// notes rush here, but pay more if caught
+    Accent }
+#[derive(Clone, Copy, Debug)]
+pub struct Mark { pub x: f64, pub y: f64, pub r: f64, pub kind: MarkKind }
 pub const TRACK_N: usize = 640;
 
 impl Layout {
@@ -278,8 +294,19 @@ impl Layout {
         let mv = |p: (f64, f64)| (p.0 - b.0, p.1 - b.1);
         let mut slots: Vec<(f64, f64)> = slots.into_iter().map(mv).collect();
         let shut = slots.split_off(open.min(slots.len()));
-        Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots, shut, heart: mv(heart), under, ease, pace })
+        Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots, shut, heart: mv(heart), under, ease, pace, gifts: vec![], marks: vec![], at: (b.0, b.1) })
     }
+    /// Add gifts, one per circle, and marks, placed in the same coordinates as the tracks
+    pub fn with(self: Rc<Self>, gifts: Vec<Option<Gift>>, marks: Vec<Mark>) -> Rc<Self> {
+        let mut l = Rc::try_unwrap(self).ok().expect("a layout just made");
+        l.gifts = gifts;
+        l.marks = marks.into_iter().map(|m| Mark { x: m.x - l.at.0, y: m.y - l.at.1, ..m }).collect();
+        Rc::new(l)
+    }
+    pub fn gift(&self, slot: usize) -> Option<Gift> { self.gifts.get(slot).copied().flatten() }
+    /// How far a shape sees from this circle
+    pub fn reach(&self, slot: usize, c: &Tower) -> f64 { c.reach() * if self.gift(slot) == Some(Gift::Lens) { 1.3 } else { 1.0 } }
+    fn mark(&self, x: f64, y: f64) -> Option<MarkKind> { self.marks.iter().find(|m| (m.x - x).hypot(m.y - y) < m.r).map(|m| m.kind) }
     fn track(t: &[(f64, f64)]) -> Vec<TrackPoint> {
         let walk = |p: &[(f64, f64)], n: usize| -> Vec<(f64, f64)> {
             let mut l = vec![0.0];
@@ -340,6 +367,8 @@ pub enum GameEvent {
 }
 pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32, pub gyro: [u8; 3] }
 pub struct Run {
+    /// how much tougher each wave is than the one before, 1 outside challenges; and points scored
+    pub climb: f64, pub score: f64, pub quick_chorus: bool,
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, hp_k: f64, pay_k: f64,
     pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, /// seconds and beats into the song, as heard
     pub t: f64, pub bi: usize, pub pos: f64,
@@ -353,7 +382,7 @@ pub struct Run {
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
-        Self { plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank), lay: c.layout, pay_k: c.pay * purse(c.rank),
+        Self { climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank), lay: c.layout, pay_k: c.pay * purse(c.rank),
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
@@ -365,12 +394,14 @@ impl Run {
         while self.bi > 0 && b[self.bi] > ms { self.bi -= 1 }
         self.bi as f64 + (ms - b[self.bi]) / (b[self.bi + 1] - b[self.bi])
     }
+    /// In a challenge the notes toughen all the way through the song, and pays better
+    fn ramp(&self, k: f64) -> f64 { if self.climb > 1.0 { k.powf(10.0 * self.pos / self.plan.e.len() as f64) } else { 1.0 } }
     fn emit(&mut self, e: GameEvent) { if self.events.len() < 400 { self.events.push(e) } }
     /// Where the staff divides, the notes take turns
     pub fn spawn(&mut self, kind: FoeKind, d: f64) { self.lane = (self.lane + 1) % self.lay.tracks.len(); self.spawn_on(kind, d, self.lane) }
     fn spawn_on(&mut self, kind: FoeKind, d: f64, track: usize) {
         self.next_id += 1;
-        let hp = kind.spec().hp * self.hp_k;
+        let hp = kind.spec().hp * self.hp_k * self.ramp(self.climb);
         let (x, y) = self.lay.at(track, d);
         self.foes.push(Foe { id: self.next_id, kind, track, hp, max: hp, d, slow: 0.0, drag: 0.5, hold: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
     }
@@ -422,7 +453,7 @@ impl Run {
             f.slow = (f.slow - dt).max(0.0);
             f.flash = (f.flash - dt * 6.0).max(0.0);
             f.hold = (f.hold - dt).max(0.0);
-            f.d += dt / (f.kind.spec().beats * lay.pace * bl) * pulse * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
+            f.d += dt / (f.kind.spec().beats * lay.pace * bl) * pulse * match lay.mark(f.x, f.y) { Some(MarkKind::Fermata) => 0.6, Some(MarkKind::Accent) => 1.5, None => 1.0 } * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
             (f.x, f.y) = lay.at(f.track, f.d);
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
         }
@@ -455,9 +486,11 @@ impl Run {
             let mut force = 1.0;
             let mut on = c.id.plays(s, heard) || (self.chorus > 0 && c.id.plays((s + if c.id == Shape::Spiral { 1 } else { 2 }) % 16, heard));
             if c.id == Shape::Flower && s == 8 && c.rank(2) > 0 && !on { on = true; force = [0.0, 0.35, 0.6, 1.0][c.rank(2)] }
+            if self.lay.gift(i) == Some(Gift::Echo) { let back = c.id.plays((s + 14) % 16, heard); if on && back { force *= 1.25 } else if back { on = true; force = 0.5 } }
+            if self.lay.gift(i) == Some(Gift::Amplifier) { force *= 1.5 }
             if !on { continue }
             let (sx, sy) = self.lay.slots[i];
-            let reach = c.reach();
+            let reach = self.lay.reach(i, c);
             let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < reach * reach }).collect();
             if near.is_empty() { continue }
             near.sort_by(|&a, &b| self.foes[b].d.total_cmp(&self.foes[a].d));
@@ -587,9 +620,10 @@ impl Run {
             self.combo += 1;
             self.best = self.best.max(self.combo);
             let fruit = slot.map_or(0.0, |s| harvest(crew, &self.lay, s));
-            let pay = k.cost * self.pay_k * self.mult.sqrt() * (1.0 + fruit) * if self.broken { 0.5 } else { 1.0 };
+            let pay = if self.lay.mark(x, y) == Some(MarkKind::Accent) { 1.6 } else { 1.0 } * k.cost * self.ramp(1.22) * self.pay_k * self.mult.sqrt() * (1.0 + fruit) * if self.broken { 0.5 } else { 1.0 };
             self.earned += pay;
-            self.fill(k.cost * 1.15);
+            self.score += k.cost * 10.0 * self.ramp(1.12) * if self.broken { 0.0 } else { 1.0 };
+            self.fill(k.cost * 1.15 * if self.quick_chorus { 1.8 } else { 1.0 });
             self.emit(GameEvent::Kill { x, y, kind, pay });
             if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn_on(FoeKind::Stray, (fd + o / self.lay.pace).max(0.0), track) } }
         }
@@ -664,6 +698,7 @@ impl Run {
         let g = if d < 70.0 { 2 } else if d < 130.0 { 1 } else { 0 };
         if g > 0 {
             self.fill(g as f64 * 1.5);
+            if !self.broken { self.score += g as f64 * 4.0 }
             let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
             if let Some(f) = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)) {
                 self.hits.push(Hit { t: self.clock + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });

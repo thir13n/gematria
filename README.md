@@ -16,6 +16,9 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | Path | What it is |
 | --- | --- |
 | `src/maps.rs` | Maps per song: staff paths and circles cut from its figure, growing every 5 ranks (9 circles, then 12 up to 18, then further gates). Each map ends on a trial, and Rebirth carries ten times the damage into the next |
+| `src/organic.rs` | Maps grown from a song and a seed, for the weekly challenge and players' own files |
+| `src/weekly.rs` | The weekly challenge: calendar, songs, twists, scoring |
+| `src/poster.rs` | A map as a picture to save or share |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
 | `src/gfx.rs` | WebGL2 renderer: one instanced stream, then bloom |
@@ -23,7 +26,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
-| `assets/maps.json` | Beat maps for the nine bundled songs |
+| `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |
 | `static/` | Page, styles, fonts, music |
 | `dist/` | The built game, committed so hosting needs no toolchain |
 
@@ -43,8 +46,10 @@ Run `./build.sh` and commit `dist/` with any change to the game.
 
 `wrangler.jsonc` serves `dist/` as static assets. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
 
+The game is also served from **gematria.monstrdev.com**. The route is in `wrangler.jsonc`; Cloudflare creates the DNS record and certificate on the first deploy, as long as monstrdev.com is a zone in the same account.
+
 ## Credits
 
-Music: nine CC0 tracks by Komiku, HoliznaCC0 and Koi-discovery, from the [SoundSafari CC0 collection](https://github.com/SoundSafari/CC0-1.0-Music). Each was retuned so its home note lands on a solfeggio tone (174 to 963 Hz), with a drone and singing bowl added. The healing meanings are that tradition's, not medical claims.
+Music: seventeen CC0 tracks by Komiku, HoliznaCC0, Koi-discovery and Demoiselle Döner, from the [SoundSafari CC0 collection](https://github.com/SoundSafari/CC0-1.0-Music). Each was retuned so its home note lands on a solfeggio tone (174 to 963 Hz), with a drone and singing bowl added. The healing meanings are that tradition's, not medical claims.
 
 Fonts: Dela Gothic One and M PLUS Rounded 1c, under the SIL Open Font License (`static/fonts/`).

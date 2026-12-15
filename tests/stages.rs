@@ -219,3 +219,36 @@ fn each_map_ends_on_a_trial_and_rebirth_pays_for_the_next() {
     }
     for id in SONGS { let m = &maps()[id]; let boss = |t: bool| plan(m, 0, t).waves.iter().filter(|w| w.boss).count(); assert!(boss(true) > boss(false), "{id}") }
 }
+#[test]
+fn a_song_and_a_seed_grow_one_map_that_keeps_its_shape() {
+    use gematria::{organic::*, weekly};
+    let songs: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/weekly.json")).unwrap();
+    for (id, ..) in weekly::SONGS {
+        let m = &songs[id];
+        for seed in [3u32, 0xdead_beef] {
+            let same = (grow(m, seed, 2, Bonus::None), grow(m, seed, 2, Bonus::None));
+            assert_eq!(same.0.slots, same.1.slots, "{id}: the same seed must grow the same map");
+            assert_ne!(same.0.slots, grow(m, seed ^ 99, 2, Bonus::None).slots, "{id}: another seed must not");
+            let mut last = 0;
+            for gen in 0..=FULL { for bonus in [Bonus::None, Bonus::Gate, Bonus::Gifts] {
+                let l = grow(m, seed, gen, bonus);
+                let st = stage(gen, bonus);
+                assert_eq!((l.slots.len(), l.tracks.len()), (st.circles, 1 + st.gates), "{id} growth {gen}");
+                if bonus == Bonus::None { assert!(l.slots.len() >= last); last = l.slots.len() }
+                let all: Vec<_> = l.slots.iter().chain(&l.shut).collect();
+                for (n, s) in all.iter().enumerate() {
+                    let d = l.tracks.iter().flatten().map(|p| (p.x - s.0).hypot(p.y - s.1)).fold(f64::MAX, f64::min);
+                    assert!(d > 140.0 && d < 240.0, "{id} seed {seed} growth {gen}: circle {n} is {d:.0} from the staff");
+                    for o in &all[n + 1..] { assert!((o.0 - s.0).hypot(o.1 - s.1) > 238.0, "{id} growth {gen}: circles touch") }
+                }
+                for t in &l.tracks { let e = t.last().unwrap(); assert!((l.heart.0 - e.x).hypot(l.heart.1 - e.y) < 140.0, "{id}: a track misses the Ophanim") }
+            } }
+            // the innermost ring of a young map is still there when it is old
+            let inner = |g: u32| { let l = grow(m, seed, g, Bonus::None); let t = &l.tracks[0]; t.iter().map(|p| (p.x - l.heart.0, p.y - l.heart.1)).collect::<Vec<_>>() };
+            let (young, old) = (inner(0), inner(FULL));
+            for p in &young[500..] { let d = old.iter().map(|q| (q.0 - p.0).hypot(q.1 - p.1)).fold(f64::MAX, f64::min); assert!(d < 90.0, "{id}: the heart of the map moved by {d:.0}") }
+        }
+    }
+    // Monday 14 December 2026, and the Sunday before
+    assert_eq!(weekly::week_of(1_797_206_400_000.0), weekly::week_of(1_797_206_399_999.0) + 1);
+}

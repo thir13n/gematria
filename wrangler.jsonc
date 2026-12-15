@@ -3,5 +3,7 @@
   "name": "gematria",
   "compatibility_date": "2026-12-01",
   // Static files only: dist/ is built by build.sh and committed, so Cloudflare needs no Rust toolchain
-  "assets": { "directory": "./dist" }
+  "assets": { "directory": "./dist" },
+  // Cloudflare makes the DNS record and certificate itself; monstrdev.com must be a zone in the same account
+  "routes": [{ "pattern": "gematria.monstrdev.com", "custom_domain": true }]
 }

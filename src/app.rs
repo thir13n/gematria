@@ -4,7 +4,9 @@ use crate::art::{blink, dashes, drift, Art, FoeLook, GyroLook, Palette, TowerLoo
 use crate::audio::{Audio, Cue};
 use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
-use crate::save::Save;
+use crate::save::{Bag, Save};
+use crate::organic::{self, Bonus};
+use crate::weekly;
 use crate::sim::*;
 use crate::ui::{self, el, Sheet};
 use std::cell::RefCell;
@@ -15,7 +17,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::*;
 
-pub struct Song { pub id: &'static str, pub hz: u32, pub name: String, pub short: Option<&'static str>, pub by: &'static str, pub place: &'static str, pub said: &'static str, pub base: f64, pub pay: f64, pub map: Rc<BeatMap>, pub pal: usize, pub rate: f64, pub file: Option<Blob> }
+pub struct Song { pub id: &'static str, pub hz: u32, pub name: String, pub short: Option<&'static str>, pub by: &'static str, pub place: &'static str, pub said: &'static str, pub base: f64, pub pay: f64, pub map: Rc<BeatMap>, pub pal: usize, pub rate: f64, pub file: Option<Blob>, /// one of the weekly challenge's songs
+    pub week: bool }
 impl Song { pub fn title(&self) -> &str { self.short.unwrap_or(&self.name) } }
 pub const BAND_COL: [u32; 3] = [0xff6a5c, 0xffd23e, 0x6ff0ff];
 
@@ -33,7 +36,11 @@ pub fn songs() -> Vec<Rc<Song>> {
         ("gear", 174, "Cyber-Gear", None, "Koi-discovery", "Enneagram", "Said to dull pain", 17.5, 9.2),
         ("scope", 285, "Electroscope", None, "Koi-discovery", "64 Tetrahedra", "Said to restore the body", 23.0, 11.5),
     ];
-    ROWS.iter().enumerate().map(|(i, r)| Rc::new(Song { id: r.0, hz: r.1, name: r.2.into(), short: r.3, by: r.4, place: r.5, said: r.6, base: r.7, pay: r.8, map: Rc::new(maps[r.0].clone()), pal: [0, 1, 2, 3, 4, 5, 9, 7, 8][i], rate: 1.0, file: None })).collect()
+    ROWS.iter().enumerate().map(|(i, r)| Rc::new(Song { id: r.0, hz: r.1, name: r.2.into(), short: r.3, by: r.4, place: r.5, said: r.6, base: r.7, pay: r.8, map: Rc::new(maps[r.0].clone()), pal: [0, 1, 2, 3, 4, 5, 9, 7, 8][i], rate: 1.0, file: None, week: false })).collect()
+}
+pub fn week_songs() -> Vec<Rc<Song>> {
+    let maps: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/weekly.json")).unwrap();
+    weekly::SONGS.iter().map(|s| Rc::new(Song { id: s.0, hz: s.1, name: s.2.into(), short: None, by: s.3, place: "Weekly", said: "", base: 1.0, pay: 1.0, map: Rc::new(maps[s.0].clone()), pal: s.4, rate: 1.0, file: None, week: true })).collect()
 }
 
 enum FxKind {
@@ -69,7 +76,10 @@ pub struct App {
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
     pub lay: Rc<Layout>, lays: HashMap<(usize, bool, u32), Rc<Layout>>, /// which step of its growth the stage is on
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
-    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, taps: Vec<f64>, /// the next stage is the first of a new life
+    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, pub weeks: Vec<Rc<Song>>, /// what was set aside to play the challenge
+    home: Option<Bag>, /// the seed, age and twist of the map being played, if it grew from its song
+    pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
+    sped: bool, taps: Vec<f64>, /// the next stage is the first of a new life
     pub reborn: bool, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
@@ -106,7 +116,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -179,18 +189,18 @@ pub async fn own_song(f: File) {
         Ok(app(|a| {
             if a.token != tk { return None }
             let k = &a.songs[a.sv.un.min(a.songs.len() - 1)];
-            let (mut hz, mut rate, mut pal, mut place) = (0, 1.0, 6, "Vesica Piscis");
+            let (mut hz, mut rate, mut pal) = (0, 1.0, 6);
             if a.sv.set.tune {
                 let home = 440.0 * 2f64.powf((map.key as f64 - 9.0) / 12.0);
                 let mut best = 9.0f64;
-                for q in &a.songs { let mut d = (q.hz as f64 / home).log2(); d -= d.round(); if d.abs() < best.abs() { best = d; hz = q.hz; pal = q.pal; place = q.place } }
+                for q in &a.songs { let mut d = (q.hz as f64 / home).log2(); d -= d.round(); if d.abs() < best.abs() { best = d; hz = q.hz; pal = q.pal } }
                 rate = 2f64.powf(best);
                 map.beats.iter_mut().for_each(|b| *b = (*b / rate).round());
                 map.dur /= rate;
                 map.bpm *= rate;
             }
             let n = f.name();
-            Some(Song { id: "custom", hz, name: n.rsplit_once('.').map_or(n.clone(), |n| n.0.into()), short: None, by: "You", place, said: "", base: k.base, pay: k.pay, map: Rc::new(map), pal, rate, file: Some(f.clone().unchecked_into()) })
+            Some(Song { id: "custom", hz, name: n.rsplit_once('.').map_or(n.clone(), |n| n.0.into()), short: None, by: "You", place: "Your song", said: "", base: k.base, pay: k.pay, map: Rc::new(map), pal, rate, file: Some(f.clone().unchecked_into()), week: false })
         }).flatten())
     }.await;
     app(|a| {
@@ -212,13 +222,26 @@ impl App {
     pub fn palette(&self) -> &'static Palette { &PALETTES[self.pal] }
     pub fn theme(&self) { ui::css_var("--ac", self.palette().c); ui::css_var("--ac2", self.palette().d) }
     pub fn toast(&mut self, s: &str) { let t: HtmlElement = el("toast"); t.set_text_content(Some(s)); let _ = t.class_list().add_1("on"); self.toast_off = now() + 4.2 }
-    pub fn save(&mut self) { if !self.wiped { self.sv.store() } }
+    /// What is saved is always the main game, even in the middle of a challenge
+    pub fn save(&mut self) {
+        if self.wiped { return }
+        if let Some(b) = &mut self.home { self.sv.swap(b) }
+        self.sv.store();
+        if let Some(b) = &mut self.home { self.sv.swap(b) }
+    }
+    /// The map for a song, a seed and an age, grown once and kept
+    pub fn grow(&mut self, s: &Song, (seed, gen, bonus): (u32, u32, Bonus)) -> Rc<Layout> {
+        if self.grown.len() > 24 { self.grown.clear() }
+        self.grown.entry((seed, gen, bonus as u8)).or_insert_with(|| organic::grow(&s.map, seed, gen, bonus)).clone()
+    }
+    pub fn week_song(&self, week: u32) -> Rc<Song> { self.weeks[weekly::song(week)].clone() }
+    pub fn play_week(&mut self) { self.sv.season(); let s = self.week_song(self.sv.plant.week); self.play(s, None) }
     pub fn resize(&mut self) {
         let w = window().inner_width().unwrap().as_f64().unwrap() as f32;
         let h = window().inner_height().unwrap().as_f64().unwrap() as f32;
         self.gfx.resize(w, h, (window().device_pixel_ratio() as f32).min(self.density));
         let key = (self.pal, w / h > 1.05, self.step_no.min(maps::TOP));
-        let lay = self.lays.entry(key).or_insert_with(|| maps::build(key.0, key.1, key.2)).clone();
+        let lay = match self.plot { Some(p) => { let s = self.song.clone(); self.grow(&s, p) } None => self.lays.entry(key).or_insert_with(|| maps::build(key.0, key.1, key.2)).clone() };
         // a drag survives a change of size or sharpness, but not a change of map
         let fresh = !Rc::ptr_eq(&lay, &self.lay) || self.cam.z == 0.0;
         if fresh { self.drag = None }
@@ -290,7 +313,7 @@ impl App {
         self.token += 1;
         (self.ended, self.paused) = (false, false);
         self.close();
-        if s.file.is_none() { self.sv.song = s.id.into() }
+        if s.file.is_none() && !s.week { self.sv.song = s.id.into() }
         self.playing = false;
         let _ = self.audio.el.pause();
         ui::loading(Some(&format!("Tuning up: {}", s.title())));
@@ -306,12 +329,27 @@ impl App {
         self.title = false;
         el::<HtmlElement>("hud").set_hidden(false);
         let _ = el::<HtmlElement>("title").class_list().add_1("out");
-        let rank = self.sv.rank(s.id).cur;
+        // a challenge starts from nothing; anything else gets back what it set aside
+        if let Some(mut b) = self.home.take() { self.sv.swap(&mut b) }
+        let (mut base, mut pay) = (s.base, s.pay);
+        let twist = weekly::twist(self.sv.plant.week);
+        let gen = self.sv.plant.gen;
+        if s.week {
+            let r = weekly::rules(gen, twist);
+            (base, pay) = (r.0, r.1);
+            let mut b = Save::fresh_bag(r.2);
+            self.sv.swap(&mut b);
+            self.home = Some(b);
+        }
+        self.sped = false;
+        let rank = if s.week { 1 } else { self.sv.rank(s.id).cur };
         self.step_no = maps::step(rank);
+        self.plot = if s.week { Some((self.sv.plant.seed, gen, twist.bonus())) } else if s.file.is_some() { Some((organic::hash(&s.name) ^ self.sv.seed, (self.step_no * 2).min(organic::FULL), Bonus::None)) } else { None };
         self.run = None;
         self.resize();
-        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
+        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
         run.auto_chorus = self.sv.set.chorus;
+        if s.week { run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
         self.run = Some(run);
         self.resize();
         self.credited = 0.0;
@@ -328,6 +366,7 @@ impl App {
         let mark = if is_trial(rank) { " trial" } else { "" };
         let second = format!("{} \u{b7} rank {rank}{mark}", s.title());
         self.banner(format!("{hz} {}", s.place).trim().into(), if self.gfx.can_write(&second) { second } else { format!("Rank {rank}{mark}") }, if is_trial(rank) { rgb(0xff4d7d) } else { rgb(self.palette().c) });
+        if s.week { self.banner("Weekly challenge".into(), format!("{} \u{b7} growth {}", s.title(), gen + 1), GOLD) }
         if std::mem::take(&mut self.reborn) {
             self.banner(format!("Map {}", self.sv.maps + 1), format!("Reborn: damage \u{d7}{}", times(self.sv.mult())), GOLD);
             let h = self.lay.heart;
@@ -373,6 +412,7 @@ impl App {
         }
         let t = self.sim_time().min(dur);
         let Some(run) = &mut self.run else { return };
+        self.sped |= self.sv.set.speed > 1;
         run.pace(self.sv.set.speed);
         run.advance(&self.sv.crew, t);
         let g = run.earned - self.credited;
@@ -383,9 +423,29 @@ impl App {
         if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } }
         if if self.silent { self.est >= dur } else { self.audio.el.ended() || self.est >= dur + 0.3 } { self.finish() }
     }
+    fn finish_week(&mut self) {
+        let (Some(run), Some((seed, gen, _))) = (&self.run, self.plot) else { return };
+        let win = !run.broken;
+        let score = (run.score * weekly::worth(gen)).round() + if win { weekly::balance_bonus(gen, run.hp / run.max_hp) } else { 0.0 };
+        let shapes: Vec<u8> = self.sv.crew.iter().map(|c| c.map_or(0, |c| c.id as u8 + 1)).collect();
+        let sped = self.sped;
+        let p = &mut self.sv.plant;
+        let mut record = false;
+        // the week may have turned, or a new seed been planted, while the song played
+        if p.seed == seed {
+            p.tries += 1;
+            record = !sped && score > p.best;
+            if record { p.best = score }
+            if record || p.crew.is_empty() || gen > p.shown { p.crew = shapes; p.shown = gen }
+            if win { p.gen = p.gen.max(gen + 1).min(organic::FULL) }
+        }
+        self.save();
+        self.week_results(win, score, record, gen);
+    }
     fn finish(&mut self) {
         self.ended = true;
         self.playing = false;
+        if self.song.week { return self.finish_week() }
         let Some(run) = &self.run else { return };
         let (win, rank, earned) = (!run.broken, run.rank, run.earned);
         let at = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song));
@@ -629,8 +689,24 @@ impl App {
                 if !broken && !calm { let bars = (6.0 * lay.pace).round() as i32; for k in 0..bars { let d = (pos / (bars * 4) as f32 + k as f32 / bars as f32).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(p, i, -36.0), pt(p, i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
             }
         }
-        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = c.reach() as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
+        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = lay.reach(i, &c) as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
 
+        // places that act on passing notes: a fermata to linger under, an accent to rush past
+        for m in &lay.marks {
+            let g = &mut self.gfx;
+            let rush = m.kind == MarkKind::Accent;
+            let c = if rush { rgb(0xff4d7d) } else { rgb(0x5dffb0) };
+            g.push();
+            g.translate(m.x as f32, m.y as f32);
+            g.disc(0.0, 0.0, 118.0, c.a(0.1 + 0.08 * beat));
+            let spin = if calm { 0.0 } else { t * if rush { 1.4 } else { 0.25 } };
+            dashes(g, 118.0, if rush { 10 } else { 24 }, if rush { 0.7 } else { 0.4 }, spin, 4.0, c);
+            let mut p = Path::new();
+            if rush { for k in 0..2 { let o = k as f32 * 34.0 - 26.0; p.mv(o, -24.0).ln(o + 26.0, 0.0).ln(o, 24.0); } } else { p.arc(0.0, 14.0, 40.0, PI, TAU); }
+            g.stroke(&p, 7.0, Col::WHITE, 0.4);
+            if !rush { g.disc(0.0, 6.0, 7.0, Col::WHITE) }
+            g.pop();
+        }
         // a Tree of Life is joined to every shape it strengthens
         for (i, c) in self.sv.crew.iter().enumerate().take(lay.slots.len()) {
             if !c.is_some_and(|c| c.id == Shape::Tree) { continue }
@@ -661,6 +737,7 @@ impl App {
             g.push();
             g.translate(x, y);
             g.scale(big, big);
+            if let Some(k) = lay.gift(i) { gift(g, k, if calm { 0.0 } else { t }, beat) }
             if held { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, pd, true, 0.0) } else if let Some(c) = self.sv.crew[i] {
                 self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
@@ -779,7 +856,7 @@ impl App {
         self.sparks.retain(|p| p.l > 0.0);
         if let Some(d) = self.drag.as_ref().filter(|d| d.moved) { if let Some(c) = self.sv.crew[d.from] {
             let to = over.and_then(|o| o.1).map_or((d.x, d.y), |i| (lay.slots[i].0 as f32, lay.slots[i].1 as f32));
-            let reach = c.reach() as f32;
+            let reach = lay.reach(over.and_then(|o| o.1).unwrap_or(d.from), &c) as f32;
             g.push(); g.translate(to.0, to.1); g.disc(0.0, 0.0, reach, rgb(c.id.spec().col).a(0.12)); dashes(g, reach, 48, 0.55, 0.0, 4.0, rgb(c.id.spec().col)); g.pop();
             g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
         } }
@@ -886,7 +963,7 @@ impl App {
         self.put("hpv", format!("{hp}"));
         self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
         self.put("w1", s);
-        ui::shown("bReb", self.sv.ready().is_some());
+        ui::shown("bReb", !self.song.week && self.sv.ready().is_some());
         self.refresh_prices();
     }
     fn timeline_bars(&mut self) {
@@ -906,5 +983,16 @@ impl App {
         let bosses: Vec<f64> = r.plan.waves.iter().filter(|w| w.boss).map(|w| r.map.beats[w.from] / 1000.0 / dur).collect();
         ui::timeline(&self.bars, &bosses, (self.sim_time() / dur).min(1.0));
     }
+}
+/// The ornament round a circle that carries a gift: lenses for sight, rays for strength, a double ring for the echo
+fn gift(g: &mut Gfx, k: Gift, t: f32, beat: f32) {
+    let c = rgb(crate::poster::gift_col(k));
+    let mut p = Path::new();
+    match k {
+        Gift::Lens => { for i in 0..4 { let a = t * 0.2 + i as f32 * FRAC_PI_2; p.arc(0.0, 0.0, 106.0, a - 0.5, a + 0.5); let (s, x) = a.sin_cos(); p.mv(x * 98.0, s * 98.0).ln(x * 122.0, s * 122.0); } }
+        Gift::Amplifier => for i in 0..16 { let (s, x) = (i as f32 / 16.0 * TAU + t * 0.1).sin_cos(); let r = 112.0 + if i % 2 == 0 { 12.0 + 8.0 * beat } else { 4.0 }; p.mv(x * 98.0, s * 98.0).ln(x * r, s * r); },
+        Gift::Echo => { p.circ(0.0, 0.0, 98.0); p.circ(0.0, 0.0, 110.0 + 8.0 * beat); }
+    }
+    g.stroke(&p, 4.5, c, 0.6);
 }
 pub fn mix(a: Col, b: Col, k: f32) -> Col { Col { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 } }

@@ -4,8 +4,10 @@
 //! Everything else talks to the browser and only builds for WebAssembly.
 pub mod analysis;
 pub mod maps;
+pub mod organic;
 pub mod sim;
 pub mod talents;
+pub mod weekly;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
@@ -15,6 +17,8 @@ mod art;
 mod audio;
 #[cfg(target_arch = "wasm32")]
 mod gfx;
+#[cfg(target_arch = "wasm32")]
+mod poster;
 #[cfg(target_arch = "wasm32")]
 mod save;
 #[cfg(target_arch = "wasm32")]
@@ -44,6 +48,8 @@ mod entry {
                 "gyro" => { a.sv.gyro = [v as u8; 3]; if let Some(r) = &mut a.run { r.gyro = a.sv.gyro } }
                 "speed" => while a.sv.set.speed != v as u32 { a.next_speed() },
                 "rank" => { let id = a.song.id; a.sv.rank(id).cur = v as u32 }
+                "week" => a.play_week(),
+                "grow" => { a.sv.plant.gen = v as u32 }
                 "hp" => if let Some(r) = &mut a.run { r.hp = v },
                 "boss" => if let Some(r) = &mut a.run { r.spawn(FoeKind::Cacophony, v) },
                 "flats" => if let Some(r) = &mut a.run { for _ in 0..3 { r.spawn(FoeKind::Flat, v) } },

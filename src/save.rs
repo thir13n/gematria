@@ -1,5 +1,6 @@
 //! Progress, kept in this browser.
 use crate::maps::STEP;
+use crate::weekly::{seed_for, week_of, Plant};
 use crate::sim::{fan_mult, fans_at, legacy, Crew, Tower, SLOTS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,8 +19,11 @@ impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: t
 #[serde(default)]
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub fans: f64, pub tours: u32, /// maps climbed by Rebirth: every song starts on this one
-    pub maps: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
+    pub maps: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings, /// this player's own seed, the week's map, and maps from weeks gone by
+    pub seed: u32, pub plant: Plant, pub garden: Vec<Plant> }
+/// What a challenge sets aside: it starts everyone from nothing and gives it all back after
+pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3] }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![] } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -36,12 +40,27 @@ impl Save {
         s.heart = s.heart.max(1);
         for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1); if c.tal.iter().any(|t| *t > 3) || c.tal.iter().map(|t| *t as u32).sum::<u32>() > c.points() { c.tal = [0; 3] } }
         s.gyro = s.gyro.map(|g| g.min(3));
+        while s.seed == 0 { s.seed = (js_sys::Math::random() * u32::MAX as f64) as u32 }
+        s.season();
         s
     }
     pub fn store(&mut self) {
         self.last = js_sys::Date::now();
         if let (Some(st), Ok(j)) = (store(), serde_json::to_string(self)) { let _ = st.set_item(KEY, &j); }
     }
+    /// When the week turns, last week's map goes to the garden and a new seed is planted
+    pub fn season(&mut self) {
+        let w = week_of(js_sys::Date::now());
+        if self.plant.week == w { return }
+        if self.plant.tries > 0 { self.garden.insert(0, self.plant.clone()); self.garden.truncate(52) }
+        self.plant = Plant { week: w, seed: seed_for(self.seed, w), ..Default::default() };
+    }
+    pub fn swap(&mut self, b: &mut Bag) {
+        use std::mem::swap;
+        swap(&mut self.gold, &mut b.gold); swap(&mut self.total, &mut b.total); swap(&mut self.fans, &mut b.fans); swap(&mut self.maps, &mut b.maps);
+        swap(&mut self.heart, &mut b.heart); swap(&mut self.crew, &mut b.crew); swap(&mut self.gyro, &mut b.gyro);
+    }
+    pub fn fresh_bag(gold: f64) -> Bag { Bag { gold, total: 0.0, fans: 0.0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3] } }
     pub fn erase() { if let Some(s) = store() { let _ = s.remove_item(KEY); let _ = s.remove_item(OLD_KEY); } }
     pub fn rank(&mut self, id: &str) -> &mut Rank { let cur = self.first_rank(); self.ranks.entry(id.into()).or_insert(Rank { cur, best: 0 }) }
     /// Where every song on the current map begins
