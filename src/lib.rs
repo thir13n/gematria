@@ -3,6 +3,7 @@
 //! `analysis` and `sim` are plain Rust and run anywhere, which is how the tests replay whole songs.
 //! Everything else talks to the browser and only builds for WebAssembly.
 pub mod analysis;
+pub mod maps;
 pub mod sim;
 pub mod talents;
 
@@ -48,6 +49,7 @@ mod entry {
                 "chorus" => if let Some(r) = &mut a.run { r.meter = 100.0; r.start_chorus(); },
                 _ => {}
             }
+            if cmd == "slots" { return (0..crate::sim::SLOTS).map(|i| { let p = a.lay.slots[i]; format!("{:.0},{:.0},{}", p.0 as f32 * a.sc + a.ox, p.1 as f32 * a.sc + a.oy, a.sv.crew[i].map_or("-".into(), |c| format!("{:?}{}", c.id, c.lvl))) }).collect::<Vec<_>>().join(" ") }
             let r = a.run.as_ref();
             format!("est {:.2} t {:.2} kills {} broken {} rank {} bpm {:.1} rate {:.3} gold {:.0} foes {}", a.est, r.map_or(0.0, |r| r.t), r.map_or(0, |r| r.kills), r.is_some_and(|r| r.broken), r.map_or(0, |r| r.rank), a.song.map.bpm, a.song.rate, a.sv.gold, r.map_or(0, |r| r.foes.len()))
         }).unwrap_or_default()

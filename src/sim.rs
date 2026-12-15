@@ -1,7 +1,6 @@
 //! The rules of the game. No drawing, no audio, no browser: driven only by song time, so whole songs can be replayed in tests.
 use crate::analysis::BeatMap;
 use serde::{Deserialize, Serialize};
-use std::f64::consts::FRAC_PI_2;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +50,7 @@ impl Shape {
             ShapeSpec { name: "Metatron\u{2019}s Cube", sub: "Thirteen circles, every line", band: 0, range: 260.0, dmg: 4.1, attack: Attack::Shot, col: 0xb58cff, rhythm: "Faster as the song gets louder", what: "Rapid shots, best at the peaks" },
             ShapeSpec { name: "Torus", sub: "A ring that breathes itself in", band: 0, range: 265.0, dmg: 13.0, attack: Attack::Pull, col: 0x35e8ff, rhythm: "Third beat of the bar", what: "Hits everything near and drags it back" },
             ShapeSpec { name: "Dodecahedron", sub: "Twelve pentagons, the fifth solid", band: 2, range: 350.0, dmg: 30.0, attack: Attack::Heavy, col: 0xff9e7a, rhythm: "Beats 2 and 4", what: "Heavy blow to the toughest note in range" },
-            ShapeSpec { name: "Tree of Life", sub: "Ten spheres, twenty-two paths", band: 1, range: 345.0, dmg: 9.0, attack: Attack::Shot, col: 0xb9ff6a, rhythm: "Every 2 beats", what: "Strengthens the shapes around it" },
+            ShapeSpec { name: "Tree of Life", sub: "Ten spheres, twenty-two paths", band: 1, range: 375.0, dmg: 9.0, attack: Attack::Shot, col: 0xb9ff6a, rhythm: "Every 2 beats", what: "Strengthens the shapes around it" },
         ];
         &S[self as usize]
     }
@@ -220,42 +219,56 @@ pub fn plan(map: &BeatMap) -> Plan {
     Plan { waves, spawns, e, bands }
 }
 
-// ---- the track: compass and ruler only ----
+// ---- the staff the notes travel: one track, or several ----
 #[derive(Clone, Copy, Debug)]
 pub struct TrackPoint { pub x: f64, pub y: f64, pub nx: f64, pub ny: f64, /// 1 on the straights, easing to .22 in the turns
     pub calm: f64 }
-pub struct Layout { pub w: f64, pub h: f64, pub pts: Vec<TrackPoint>, pub slots: [(f64, f64); SLOTS], pub heart: (f64, f64) }
-enum Seg { Line(f64, f64), /// centre, radius, from and to in quarter turns
-    Arc(f64, f64, f64, f64, f64) }
+pub struct Layout { pub w: f64, pub h: f64, pub tracks: Vec<Vec<TrackPoint>>, pub slots: [(f64, f64); SLOTS], pub heart: (f64, f64), /// radius of the figure drawn beneath the staff, 0 for none
+    pub under: f64, pub ease: f64 }
 pub const TRACK_N: usize = 320;
 
 impl Layout {
-    pub fn at(&self, d: f64) -> (f64, f64) {
+    pub fn at(&self, track: usize, d: f64) -> (f64, f64) {
+        let pts = &self.tracks[track.min(self.tracks.len() - 1)];
         let f = d.clamp(0.0, 1.0) * TRACK_N as f64;
         let i = (f as usize).min(TRACK_N - 1);
-        let (u, a, b) = (f - i as f64, &self.pts[i], &self.pts[i + 1]);
+        let (u, a, b) = (f - i as f64, &pts[i], &pts[i + 1]);
         (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u)
     }
-    fn new(w: f64, h: f64, start: (f64, f64), segs: &[Seg], slots: [(f64, f64); SLOTS], heart: (f64, f64)) -> Rc<Self> {
-        let mut p = vec![];
-        let mut q = start;
-        for s in segs {
-            match *s {
-                Seg::Line(x, y) => { for i in 0..=40 { let u = i as f64 / 40.0; p.push((q.0 + (x - q.0) * u, q.1 + (y - q.1) * u)) } q = (x, y) }
-                Seg::Arc(cx, cy, r, a, b) => { for i in 1..=60 { let g = (a + (b - a) * i as f64 / 60.0) * FRAC_PI_2; p.push((cx + g.cos() * r, cy + g.sin() * r)) } q = *p.last().unwrap() }
-            }
+    /// Points may be given round any centre; the world is cut to fit them
+    pub fn new(tracks: Vec<Vec<(f64, f64)>>, slots: [(f64, f64); SLOTS], heart: (f64, f64), under: f64, ease: f64) -> Rc<Self> {
+        let mut tracks: Vec<Vec<TrackPoint>> = tracks.iter().map(|t| Self::track(t)).collect();
+        let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        let mut grow = |x: f64, y: f64, side: f64, below: f64| { b = (b.0.min(x - side), b.1.min(y - side), b.2.max(x + side), b.3.max(y + below)) };
+        for t in &tracks { for (i, p) in t.iter().enumerate() { let m = 62.0 * (i as f64 / 24.0).min(1.0); grow(p.x, p.y, m, m) } }
+        for s in &slots { grow(s.0, s.1, 98.0, 108.0) }
+        grow(heart.0, heart.1, 162.0, 162.0);
+        for p in tracks.iter_mut().flatten() { p.x -= b.0; p.y -= b.1 }
+        let mv = |p: (f64, f64)| (p.0 - b.0, p.1 - b.1);
+        Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots: slots.map(mv), heart: mv(heart), under, ease })
+    }
+    fn track(t: &[(f64, f64)]) -> Vec<TrackPoint> {
+        let walk = |p: &[(f64, f64)], n: usize| -> Vec<(f64, f64)> {
+            let mut l = vec![0.0];
+            for i in 1..p.len() { l.push(l[i - 1] + (p[i].0 - p[i - 1].0).hypot(p[i].1 - p[i - 1].1)) }
+            let total = l[l.len() - 1];
+            let mut j = 0;
+            (0..=n).map(|i| {
+                let s = total * i as f64 / n as f64;
+                while j < l.len() - 2 && l[j + 1] < s { j += 1 }
+                let d = l[j + 1] - l[j];
+                let u = (s - l[j]) / if d == 0.0 { 1.0 } else { d };
+                (p[j].0 + (p[j + 1].0 - p[j].0) * u, p[j].1 + (p[j + 1].1 - p[j].1) * u)
+            }).collect()
+        };
+        let total: f64 = t.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum();
+        // ease every corner: average each point with its neighbours, twice
+        let mut p = walk(t, (total / 5.0) as usize);
+        for _ in 0..2 {
+            let q = p.clone();
+            for i in 0..p.len() { let w = 8.min(i).min(p.len() - 1 - i); let n = (2 * w + 1) as f64; let s = q[i - w..=i + w].iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1)); p[i] = (s.0 / n, s.1 / n) }
         }
-        let mut l = vec![0.0];
-        for i in 1..p.len() { l.push(l[i - 1] + (p[i].0 - p[i - 1].0).hypot(p[i].1 - p[i - 1].1)) }
-        let total = *l.last().unwrap();
-        let mut j = 0;
-        let mut pts: Vec<TrackPoint> = (0..=TRACK_N).map(|i| {
-            let s = total * i as f64 / TRACK_N as f64;
-            while j < l.len() - 2 && l[j + 1] < s { j += 1 }
-            let d = l[j + 1] - l[j];
-            let u = (s - l[j]) / if d == 0.0 { 1.0 } else { d };
-            TrackPoint { x: p[j].0 + (p[j + 1].0 - p[j].0) * u, y: p[j].1 + (p[j + 1].1 - p[j].1) * u, nx: 0.0, ny: 0.0, calm: 1.0 }
-        }).collect();
+        let mut pts: Vec<TrackPoint> = walk(&p, TRACK_N).into_iter().map(|(x, y)| TrackPoint { x, y, nx: 0.0, ny: 0.0, calm: 1.0 }).collect();
         for i in 0..=TRACK_N {
             let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(TRACK_N)]);
             let n = (b.x - a.x).hypot(b.y - a.y);
@@ -267,29 +280,19 @@ impl Layout {
             let c = (-9..=9).filter(|&k| { let (a, b) = (g(k), g(k + 1)); (a.nx * b.ny - a.ny * b.nx).abs() > 0.01 }).count();
             pts[i as usize].calm = 1.0 - 0.78 * (c as f64 / 9.0).min(1.0);
         }
-        Rc::new(Self { w, h, pts, slots, heart })
-    }
-    pub fn tall() -> Rc<Self> {
-        use Seg::*;
-        Self::new(1000.0, 1500.0, (-70.0, 150.0), &[Line(780.0, 150.0), Arc(780.0, 310.0, 160.0, -1.0, 1.0), Line(220.0, 470.0), Arc(220.0, 630.0, 160.0, -1.0, -3.0), Line(780.0, 790.0), Arc(780.0, 950.0, 160.0, -1.0, 1.0), Line(655.0, 1110.0), Arc(655.0, 1265.0, 155.0, -1.0, -2.0)],
-            [(500.0, 310.0), (220.0, 310.0), (780.0, 310.0), (500.0, 630.0), (780.0, 630.0), (220.0, 630.0), (780.0, 950.0), (500.0, 950.0), (220.0, 950.0)], (500.0, 1352.0))
-    }
-    pub fn wide() -> Rc<Self> {
-        use Seg::*;
-        Self::new(1760.0, 960.0, (-70.0, 150.0), &[Line(1520.0, 150.0), Arc(1520.0, 305.0, 155.0, -1.0, 1.0), Line(240.0, 460.0), Arc(240.0, 615.0, 155.0, -1.0, -3.0), Line(1450.0, 770.0)],
-            [(880.0, 305.0), (560.0, 305.0), (1200.0, 305.0), (880.0, 615.0), (560.0, 615.0), (1200.0, 615.0), (240.0, 305.0), (1520.0, 305.0), (240.0, 615.0)], (1590.0, 770.0))
+        pts
     }
 }
 
 // ---- one play of one song ----
 #[derive(Clone, Debug)]
-pub struct Foe { pub id: u32, pub kind: FoeKind, pub hp: f64, pub max: f64, pub d: f64, /// seconds of slowness left, and how slow
+pub struct Foe { pub id: u32, pub kind: FoeKind, pub track: usize, pub hp: f64, pub max: f64, pub d: f64, /// seconds of slowness left, and how slow
     pub slow: f64, pub drag: f64, /// seconds held still
     pub hold: f64, pub off: f64, pub flash: f64, pub x: f64, pub y: f64, pub dead: bool }
 struct Hit { t: f64, foe: u32, d: f64, band: i32, slot: Option<usize>, attack: Attack, by: Option<Tower> }
-/// A clean note from the gyroscope, running the staff backwards. It spends its power on whatever it meets.
+/// A clean note from the Ophanim, running the staff backwards. It spends its power on whatever it meets.
 #[derive(Clone, Debug)]
-pub struct Perfect { pub id: u32, pub d: f64, pub x: f64, pub y: f64, pub power: f64, pub max: f64 }
+pub struct Perfect { pub id: u32, pub track: usize, pub d: f64, pub x: f64, pub y: f64, pub power: f64, pub max: f64 }
 #[derive(Clone, Debug)]
 pub enum GameEvent {
     /// `r` is the reach or blast radius after talents; `both` sends a beam each way
@@ -303,16 +306,16 @@ pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u
 pub struct Run {
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, hp_k: f64, pay_k: f64,
     pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, pub t: f64, pub bi: usize, pub pos: f64, pub step: i64, si: usize,
-    pub events: Vec<GameEvent>, pub kills: u32, pub earned: f64, pub meter: f64, pub chorus: u32, pub auto_chorus: bool, pub broken: bool, next_id: u32,
+    pub events: Vec<GameEvent>, pub kills: u32, pub earned: f64, pub meter: f64, pub chorus: u32, pub auto_chorus: bool, pub broken: bool, next_id: u32, lane: usize, sent: usize,
     pub wave: Option<usize>, combo: u32, pub best: u32, pub dealt: [f64; SLOTS], last_tap: f64,
     pub gyro: [u8; 3], pub perfects: Vec<Perfect>, due: Vec<f64>, filled: f64, pub by_gyro: f64, streak: [(u32, u32); SLOTS], shots: [u32; SLOTS],
 }
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
-        Self { plan: plan(&c.map), map: c.map, lay: c.layout, rank: c.rank, mult: c.mult, hp_k: c.base * 1.5f64.powi(c.rank as i32 - 1), pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
+        Self { plan: plan(&c.map), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * 1.5f64.powi(c.rank as i32 - 1), lay: c.layout, pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, step: -1, si: 0, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
-            next_id: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
+            next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
     pub fn energy(&self) -> f64 { self.plan.e[self.bi.min(self.plan.e.len() - 1)] }
     pub fn band(&self, b: usize) -> f64 { self.plan.bands[b].get(self.bi).copied().unwrap_or(0.0) }
@@ -323,11 +326,13 @@ impl Run {
         self.bi as f64 + (ms - b[self.bi]) / (b[self.bi + 1] - b[self.bi])
     }
     fn emit(&mut self, e: GameEvent) { if self.events.len() < 400 { self.events.push(e) } }
-    pub fn spawn(&mut self, kind: FoeKind, d: f64) {
+    /// Where the staff divides, the notes take turns
+    pub fn spawn(&mut self, kind: FoeKind, d: f64) { self.lane = (self.lane + 1) % self.lay.tracks.len(); self.spawn_on(kind, d, self.lane) }
+    fn spawn_on(&mut self, kind: FoeKind, d: f64, track: usize) {
         self.next_id += 1;
         let hp = kind.spec().hp * self.hp_k;
-        let (x, y) = self.lay.at(d);
-        self.foes.push(Foe { id: self.next_id, kind, hp, max: hp, d, slow: 0.0, drag: 0.5, hold: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
+        let (x, y) = self.lay.at(track, d);
+        self.foes.push(Foe { id: self.next_id, kind, track, hp, max: hp, d, slow: 0.0, drag: 0.5, hold: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
     }
     pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0, t - self.t); self.tick(crew, dt) } }
     fn tick(&mut self, crew: &Crew, dt: f64) {
@@ -349,7 +354,7 @@ impl Run {
             f.flash = (f.flash - dt * 6.0).max(0.0);
             f.hold = (f.hold - dt).max(0.0);
             f.d += dt / (f.kind.spec().beats * bl) * pulse * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
-            (f.x, f.y) = lay.at(f.d);
+            (f.x, f.y) = lay.at(f.track, f.d);
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
         }
         for d in leaks {
@@ -504,7 +509,7 @@ impl Run {
         let before = f.hp;
         f.hp -= d;
         f.flash = 1.0;
-        let (x, y, kind, fd, dead) = (f.x, f.y, f.kind, f.d, f.hp <= 0.0);
+        let (x, y, kind, fd, track, dead) = (f.x, f.y, f.kind, f.d, f.track, f.hp <= 0.0);
         if dead { f.dead = true }
         if let Some(i) = slot { self.dealt[i] += d.min(before) }
         self.emit(GameEvent::Hit { x, y, r: k.r, dmg: d, strong, attack, slot });
@@ -517,10 +522,10 @@ impl Run {
             self.earned += pay;
             self.fill(k.cost * 1.15);
             self.emit(GameEvent::Kill { x, y, kind, pay });
-            if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn(FoeKind::Stray, (fd + o).max(0.0)) } }
+            if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn_on(FoeKind::Stray, (fd + o).max(0.0), track) } }
         }
     }
-    /// Fill the chorus; a tuned gyroscope answers with perfect notes as it goes
+    /// Fill the chorus; a tuned Ophanim answers with perfect notes as it goes
     fn fill(&mut self, v: f64) {
         let was = self.meter;
         self.meter = (self.meter + v).min(100.0);
@@ -540,18 +545,23 @@ impl Run {
             self.next_id += 1;
             let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
             let power = 48.0 * lvl_dmg(top) * self.mult * [1.0, 1.8, 3.2, 5.8][self.gyro[1].min(3) as usize];
-            let (x, y) = self.lay.at(1.0);
-            self.perfects.push(Perfect { id: self.next_id, d: 1.0, x, y, power, max: power });
+            // towards whichever track is in most trouble, then the others in turn
+            let n = self.lay.tracks.len();
+            let worst = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)).map_or(0, |f| f.track);
+            let track = (worst + self.sent) % n;
+            self.sent = (self.sent + 1) % n;
+            let (x, y) = self.lay.at(track, 1.0);
+            self.perfects.push(Perfect { id: self.next_id, track, d: 1.0, x, y, power, max: power });
             self.emit(GameEvent::Perfect);
         }
         let mut ps = std::mem::take(&mut self.perfects);
         for p in &mut ps {
             let was = p.d;
             p.d -= step;
-            (p.x, p.y) = self.lay.at(p.d);
+            (p.x, p.y) = self.lay.at(p.track, p.d);
             while p.power > 0.0 {
                 // the first note in its way, nearest first
-                let Some(i) = (0..self.foes.len()).filter(|&i| { let f = &self.foes[i]; !f.dead && f.d <= was + 0.004 && f.d >= p.d - 0.012 }).max_by(|&a, &b| self.foes[a].d.total_cmp(&self.foes[b].d)) else { break };
+                let Some(i) = (0..self.foes.len()).filter(|&i| { let f = &self.foes[i]; !f.dead && f.track == p.track && f.d <= was + 0.004 && f.d >= p.d - 0.012 }).max_by(|&a, &b| self.foes[a].d.total_cmp(&self.foes[b].d)) else { break };
                 let f = &mut self.foes[i];
                 let d = p.power.min(f.hp);
                 p.power -= d;
@@ -565,6 +575,8 @@ impl Run {
         ps.retain(|p| p.power > 0.0 && p.d > 0.0);
         self.perfects = ps;
     }
+    /// Two circles have traded shapes: what each has done goes with it
+    pub fn traded(&mut self, a: usize, b: usize) { self.dealt.swap(a, b); self.shots.swap(a, b); self.streak.swap(a, b) }
     pub fn start_chorus(&mut self) -> bool {
         if self.meter < 100.0 || self.chorus > 0 { return false }
         self.meter = 0.0;

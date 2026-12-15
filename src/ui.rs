@@ -1,5 +1,5 @@
 //! Menus, the timeline and input.
-use crate::app::{app, fmt, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
+use crate::app::{app, fmt, Drag, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
 use crate::art::{build, PALETTES};
 use crate::save::{Save, Settings};
 use crate::sim::*;
@@ -10,7 +10,7 @@ use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Results }
-pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the gyroscope
+pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
 
 // ---- small DOM helpers ----
@@ -155,7 +155,7 @@ impl App {
         self.texts.remove("sl");
         self.texts.remove("sd");
         self.texts.remove("tal");
-        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="swap">Swap shape<small>Keeps the level, resets talents</small></button></div>"#,
+        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="move">Move<small>Or drag it on the stage</small></button><button class="btn alt" data-a="swap">Swap shape<small>Keeps level, not talents</small></button></div>"#,
             k.name, c.id as usize, c.lvl, k.sub, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band]));
         self.refresh_prices();
     }
@@ -211,7 +211,7 @@ impl App {
     }
     pub fn gyro_sheet(&mut self) {
         self.texts.remove("tal");
-        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>The gyroscope</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>While it spins, the tone holds. Malformed notes that reach it knock it off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Fans</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
+        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>Ophanim</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Wheels within wheels, around an eye that never loses the song. While they turn, the tone holds. Malformed notes that reach them knock them off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Followers</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
             20 + 6 * (self.sv.heart - 1), fmt(self.sv.fans), self.sv.mult(), fmt(heart_cost(self.sv.heart))));
         self.refresh_prices();
     }
@@ -264,10 +264,10 @@ impl App {
         let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
-<h3>World tour</h3><p style="margin:4px 0 10px">Start over with your fans. You keep your open songs; starlight, levels, shapes, tuning and ranks reset. Each fan adds 4% damage.</p><div class="row"><button class="btn gold" data-a="tour" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune the gyroscope and it sends perfect notes up the staff as the chorus fills.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
+<h3>Rebirth</h3><p style="margin:4px 0 10px">Let the geometry dissolve and begin again. Your followers and open songs stay with you; starlight, levels, shapes, tuning and ranks return to nothing. Each follower adds 4% damage.</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Every song has its own map. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
-            if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 fans needed") } else { format!("Go on tour: +{} fans", fmt(fans)) }));
+            if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 followers needed") } else { format!("Be reborn: +{} followers", fmt(fans)) }));
     }
     fn action(&mut self, b: &HtmlElement) {
         let num = |k: &str| b.get_attribute(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -324,6 +324,7 @@ impl App {
                 self.refresh_prices();
                 self.save();
             },
+            "move" => if let Some(Sheet::Slot(i)) = self.sheet { self.ask_move(i) },
             "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.hire_sheet(i, true) },
             "hire" => if let Some(Sheet::Hire { slot, swap }) = self.sheet {
                 let id = Shape::ALL[num("data-id")];
@@ -344,14 +345,14 @@ impl App {
                 self.gyro_sheet();
                 self.save();
             }
-            "tour" => {
-                if !sure("Tap again to leave on tour") { return }
+            "rebirth" => {
+                if !sure("Tap again to be reborn") { return }
                 let s = &mut self.sv;
                 s.fans += fans_for(s.total);
                 s.tours += 1;
                 (s.gold, s.total, s.heart, s.crew, s.gyro) = (0.0, 0.0, 1, [None; SLOTS], [0; 3]);
                 s.ranks.values_mut().for_each(|r| r.cur = 1);
-                let msg = format!("On tour with {} fans behind you.", fmt(s.fans));
+                let msg = format!("Reborn, with {} followers beside you.", fmt(s.fans));
                 self.save();
                 self.paused = false;
                 let first = self.songs[0].clone();
@@ -372,20 +373,41 @@ impl App {
         if k == "sfx" { self.blip() }
         self.save();
     }
-    fn press(&mut self, cx: f32, cy: f32) {
-        if self.title || self.sheet.is_some() || self.run.is_none() { return }
-        let (x, y) = ((cx - self.ox) / self.sc, (cy - self.oy) / self.sc);
-        let pad = (26.0 / self.sc).max(80.0);
-        if let Some(i) = self.lay.slots.iter().position(|s| (s.0 as f32 - x).hypot(s.1 as f32 - y) < pad) { return self.slot_sheet(i) }
+    fn world(&self, cx: f32, cy: f32) -> (f32, f32) { ((cx - self.ox) / self.sc, (cy - self.oy) / self.sc) }
+    /// A finger or button goes down. On a placed shape that may be a tap or the start of a drag, so wait and see.
+    fn press(&mut self, cx: f32, cy: f32) -> bool {
+        if self.title || self.sheet.is_some() || self.run.is_none() { return false }
+        let (x, y) = self.world(cx, cy);
+        let hit = self.slot_at(x, y, (26.0 / self.sc).max(84.0));
+        if let Some(from) = self.moving.take() { if let Some(i) = hit { self.trade(from, i, None) } return false }
+        if let Some(i) = hit {
+            if self.sv.crew[i].is_none() { self.slot_sheet(i); return false }
+            self.drag = Some(Drag { from: i, x, y, start: (cx, cy), moved: false });
+            return true;
+        }
         let h = self.lay.heart;
-        if (h.0 as f32 - x).hypot(h.1 as f32 - y) < 125.0 { return self.gyro_sheet() }
-        self.beat_tap(Some((x, y)));
+        if (h.0 as f32 - x).hypot(h.1 as f32 - y) < 125.0 { self.gyro_sheet() } else { self.beat_tap(Some((x, y))) }
+        false
     }
+    fn carry(&mut self, cx: f32, cy: f32) {
+        let at = self.world(cx, cy);
+        if let Some(d) = &mut self.drag { (d.x, d.y) = at; if (cx - d.start.0).hypot(cy - d.start.1) > 9.0 { d.moved = true } }
+    }
+    fn drop(&mut self) {
+        let Some(d) = self.drag.take() else { return };
+        if !d.moved { return self.slot_sheet(d.from) }
+        match self.slot_at(d.x, d.y, 120.0) {
+            Some(i) if i != d.from => self.trade(d.from, i, Some((d.x, d.y))),
+            _ => {}
+        }
+    }
+    fn ask_move(&mut self, i: usize) { self.close(); self.moving = Some(i); self.toast("Tap the circle it should move to.") }
     fn chorus_button(&mut self) { if let Some(r) = &mut self.run { if !r.start_chorus() && r.chorus == 0 { self.toast("Chorus fills as notes resolve and when you tap on the beat.") } } }
     fn key(&mut self, e: &KeyboardEvent) {
         let k = e.key();
         if k == "Escape" && self.sheet.is_some_and(|s| s != Sheet::Results) { return self.close() }
         if self.title { return }
+        if k == "Escape" { self.moving = None; self.drag = None }
         let active = doc().active_element();
         if self.sheet.is_some() {
             if k == "Tab" {
@@ -405,7 +427,7 @@ impl App {
             "c" | "C" => self.chorus_button(),
             "p" | "P" => self.pause_sheet(),
             "s" | "S" => self.next_speed(),
-            _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { self.slot_sheet(n - 1) },
+            _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { if let Some(from) = self.moving.take() { self.trade(from, n - 1, None) } else { self.slot_sheet(n - 1) } },
         }
     }
     fn start(&mut self) {
@@ -445,7 +467,13 @@ pub fn bind() {
         let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()).filter(|i| i.id() == "own") else { return };
         if let Some(f) = i.files().and_then(|f| f.get(0)) { wasm_bindgen_futures::spawn_local(own_song(f)) }
     });
-    on::<PointerEvent>(&el("cv"), "pointerdown", |e| { app(|a| a.press(e.client_x() as f32, e.client_y() as f32)); });
+    on::<PointerEvent>(&el("cv"), "pointerdown", |e| if e.is_primary() {
+        // keep following the finger even if it leaves the canvas
+        if app(|a| a.press(e.client_x() as f32, e.client_y() as f32)) == Some(true) { let _ = el::<Element>("cv").set_pointer_capture(e.pointer_id()); }
+    });
+    on::<PointerEvent>(&el("cv"), "pointermove", |e| if e.is_primary() { app(|a| a.carry(e.client_x() as f32, e.client_y() as f32)); });
+    on::<PointerEvent>(&el("cv"), "pointerup", |e| if e.is_primary() { app(|a| { a.carry(e.client_x() as f32, e.client_y() as f32); a.drop() }); });
+    on::<PointerEvent>(&el("cv"), "pointercancel", |_| { app(|a| a.drag = None); });
     on::<KeyboardEvent>(&win, "keydown", |e| { app(|a| a.key(&e)); });
     on::<Event>(&win, "resize", |_| { app(|a| a.resize()); });
     on::<Event>(&win, "pagehide", |_| { app(|a| a.save()); });

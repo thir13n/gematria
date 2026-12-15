@@ -1,9 +1,11 @@
 //! Plays every bundled song from start to finish, with no browser, and checks the analyser on a known beat.
-use gematria::{analysis::*, sim::*};
+use gematria::{analysis::*, maps, sim::*};
 use std::{collections::HashMap, rc::Rc};
 
 const SONGS: [&str; 9] = ["dreaming", "sunflower", "decisive", "frozen", "cyber", "techno", "space", "gear", "scope"];
 fn maps() -> HashMap<String, BeatMap> { serde_json::from_str(include_str!("../assets/maps.json")).unwrap() }
+/// Each song's own map, as `app.rs` pairs them
+fn map_of(id: &str, wide: bool) -> Rc<Layout> { maps::build([0, 1, 2, 3, 4, 5, 9, 7, 8][SONGS.iter().position(|s| *s == id).unwrap()], wide) }
 fn crew(lvl: u32) -> Crew { let mut c: Crew = [None; SLOTS]; for (i, s) in Shape::ALL.iter().enumerate() { c[i] = Some(Tower::new(*s, lvl + i as u32)) } c }
 fn play(map: &BeatMap, lay: Rc<Layout>, crew: &Crew, step: f64) -> Run {
     let mut r = Run::new(RunConfig { map: Rc::new(map.clone()), layout: lay, rank: 3, base: 4.0, pay: 2.0, mult: 1.2, heart: 3, gyro: [0; 3] });
@@ -25,7 +27,7 @@ fn every_stage_has_waves_a_boss_and_ends_before_the_song() {
 #[test]
 fn a_trained_set_clears_and_an_empty_one_falls() {
     for id in SONGS {
-        for lay in [Layout::tall(), Layout::wide()] {
+        for lay in [map_of(id, false), map_of(id, true)] {
             let m = &maps()[id];
             let won = play(m, lay.clone(), &crew(20), 0.5);
             assert!(!won.broken && won.earned > 0.0, "{id}");
@@ -36,20 +38,37 @@ fn a_trained_set_clears_and_an_empty_one_falls() {
 #[test]
 fn the_same_song_plays_out_the_same_way() {
     let m = &maps()["dreaming"];
-    let (a, b) = (play(m, Layout::tall(), &crew(8), 0.5), play(m, Layout::tall(), &crew(8), 0.5));
+    let (a, b) = (play(m, map_of("dreaming", false), &crew(8), 0.5), play(m, map_of("dreaming", false), &crew(8), 0.5));
     assert_eq!((a.kills, a.earned, a.best), (b.kills, b.earned, b.best));
     assert!(a.kills > 150);
 }
 #[test]
-fn circles_sit_midway_between_the_lanes() {
-    for lay in [Layout::tall(), Layout::wide()] {
-        for (x, y) in lay.slots {
-            let near = |up: bool| lay.pts.iter().filter(|p| (p.x - x).abs() < 12.0 && (p.y < y) == up).map(|p| (p.y - y).abs()).fold(f64::MAX, f64::min);
-            let (a, b) = (near(true), near(false));
-            // below the last row the track bends away into the gyroscope
-            if a < 200.0 && b < 200.0 { assert!((a - b).abs() < 3.0, "({x}, {y}) is {a:.1} from one lane and {b:.1} from the other") }
+fn every_map_has_room_for_its_circles() {
+    for i in 0..maps::COUNT { for wide in [false, true] {
+        let lay = maps::build(i, wide);
+        for (n, s) in lay.slots.iter().enumerate() {
+            let to_staff = lay.tracks.iter().flatten().map(|p| (p.x - s.0).hypot(p.y - s.1)).fold(f64::MAX, f64::min);
+            assert!(to_staff > 127.0, "map {i} wide {wide}: circle {n} is {to_staff:.0} from the staff");
+            assert!(to_staff < 275.0, "map {i} wide {wide}: circle {n} cannot reach the staff, {to_staff:.0} away");
+            assert!((lay.heart.0 - s.0).hypot(lay.heart.1 - s.1) > 244.0, "map {i}: circle {n} crowds the Ophanim");
+            for (m, o) in lay.slots.iter().enumerate().skip(n + 1) { assert!((o.0 - s.0).hypot(o.1 - s.1) > 185.0, "map {i}: circles {n} and {m} touch") }
         }
-    }
+        for t in &lay.tracks { let e = t.last().unwrap(); assert!((lay.heart.0 - e.x).hypot(lay.heart.1 - e.y) < 135.0, "map {i}: a track misses the Ophanim") }
+    } }
+}
+#[test]
+#[ignore = "prints how much staff the shapes can see on each map: cargo test ease -- --ignored --nocapture"]
+fn ease() {
+    let m = &maps()["dreaming"];
+    let mut c = crew(10);
+    for (i, s) in Shape::ALL.iter().enumerate() { c[i] = Some(Tower::new(*s, 10)) }
+    let d: Vec<f64> = (0..maps::COUNT).map(|i| [false, true].iter().map(|w| {
+        // try the shapes in every rotation, so no map is judged on one arrangement; divide out the current setting
+        let lay = maps::build(i, *w);
+        (0..SLOTS).map(|k| { let mut c = c; c.rotate_left(k); let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 5000.0 / lay.ease, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] }); r.max_hp = 1e9; r.hp = 1e9; let mut t = 0.0; while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 } r.dealt.iter().sum::<f64>() }).sum::<f64>()
+    }).sum::<f64>()).collect();
+    let mean = d.iter().sum::<f64>() / d.len() as f64;
+    println!("{:?}", d.iter().map(|v| (v / mean * 100.0).round() / 100.0).collect::<Vec<_>>());
 }
 #[test]
 fn the_analyser_finds_a_120_bpm_pulse_in_a() {
@@ -66,7 +85,7 @@ fn the_analyser_finds_a_120_bpm_pulse_in_a() {
 
 #[test]
 fn a_tree_strengthens_its_neighbours() {
-    let lay = Layout::tall();
+    let lay = map_of("dreaming", false);
     let mut c: Crew = [None; SLOTS];
     c[0] = Some(Tower::new(Shape::Spiral, 5));
     assert_eq!(blessing(&c, &lay, 0), 0.0);
@@ -77,7 +96,7 @@ fn a_tree_strengthens_its_neighbours() {
 #[test]
 fn fast_forward_changes_nothing_but_the_wait() {
     let m = &maps()["dreaming"];
-    let (slow, fast) = (play(m, Layout::tall(), &crew(8), 1.0 / 60.0), play(m, Layout::tall(), &crew(8), 8.0 / 60.0));
+    let (slow, fast) = (play(m, map_of("dreaming", false), &crew(8), 1.0 / 60.0), play(m, map_of("dreaming", false), &crew(8), 8.0 / 60.0));
     assert!((slow.earned / fast.earned - 1.0).abs() < 0.02, "{} at 1x, {} at 8x", slow.earned, fast.earned);
 }
 #[test]
@@ -86,7 +105,7 @@ fn solo() {
     let mut best = 0.0f64;
     let rows: Vec<(Shape, f64)> = Shape::ALL.iter().map(|&s| {
         let mut d = 0.0;
-        for lay in [Layout::tall(), Layout::wide()] { for id in SONGS { for i in 0..SLOTS {
+        for id in SONGS { for lay in [map_of(id, false), map_of(id, true)] { for i in 0..SLOTS {
             let mut c: Crew = [None; SLOTS];
             c[i] = Some(Tower::new(s, 10));
             let m = &maps()[id];
@@ -108,7 +127,7 @@ fn alone(t: Tower, gyro: [u8; 3]) -> f64 {
         let mut c: Crew = [None; SLOTS];
         c[i] = Some(t);
         let m = &maps()[id];
-        let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: Layout::tall(), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 1, gyro });
+        let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 1, gyro });
         r.max_hp = 1e9;
         r.hp = 1e9;
         let mut t = 0.0;
@@ -130,9 +149,9 @@ fn branches() {
     for g in [[1, 0, 0], [2, 0, 0], [3, 0, 0], [3, 3, 0], [3, 0, 3], [3, 3, 3]] { println!("gyro {g:?} {:.2}", alone(t, g) / base) }
 }
 #[test]
-fn perfect_notes_only_come_from_a_tuned_gyroscope() {
+fn perfect_notes_only_come_from_a_tuned_Ophanim() {
     let m = &maps()["dreaming"];
-    let go = |gyro: [u8; 3]| { let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: Layout::tall(), rank: 1, base: 2.0, pay: 1.0, mult: 1.0, heart: 1, gyro }); let mut seen = 0; let mut t = 0.0; while t < m.dur { r.advance(&crew(3), t); seen += r.events.iter().filter(|e| matches!(e, GameEvent::Perfect)).count(); r.events.clear(); t += 0.1 } (seen, r.by_gyro) };
+    let go = |gyro: [u8; 3]| { let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 2.0, pay: 1.0, mult: 1.0, heart: 1, gyro }); let mut seen = 0; let mut t = 0.0; while t < m.dur { r.advance(&crew(3), t); seen += r.events.iter().filter(|e| matches!(e, GameEvent::Perfect)).count(); r.events.clear(); t += 0.1 } (seen, r.by_gyro) };
     assert_eq!(go([0, 3, 3]).0, 0);
     let (one, all) = (go([1, 0, 0]), go([3, 3, 3]));
     assert!(one.0 > 3 && one.1 > 0.0, "{one:?}");

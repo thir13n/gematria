@@ -15,10 +15,11 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 
 | Path | What it is |
 | --- | --- |
+| `src/maps.rs` | A map per song: staff paths and circles cut from its figure |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
 | `src/gfx.rs` | WebGL2 renderer: one instanced stream, then bloom |
-| `src/art.rs` | Sacred geometry, malformed notes, the gyroscope |
+| `src/art.rs` | Sacred geometry, malformed notes, the Ophanim |
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |

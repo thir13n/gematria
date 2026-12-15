@@ -1,4 +1,5 @@
-//! Sacred geometry, malformed notes and the gyroscope.
+//! Sacred geometry, malformed notes and the Ophanim.
+use crate::app::mix;
 use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::sim::{FoeKind, Shape};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -103,7 +104,69 @@ pub struct TowerLook { pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pu
 pub struct FoeLook { pub kind: FoeKind, pub id: u32, pub slow: bool, pub flash: f32, pub t: f32, pub pulse: f32, pub calm: bool }
 #[derive(Clone, Copy)]
 pub struct GyroLook { pub a: f32, pub c: Col, pub d: Col, pub hit: f32, pub pulse: f32, /// 1 steady, 0 fallen
-    pub life: f32, pub letters: bool, pub bold: f32 }
+    pub life: f32, pub letters: bool, pub bold: f32, /// where the eye looks, -1 to 1 each way
+    pub look: (f32, f32), /// 0 open, 1 shut
+    pub lid: f32 }
+
+/// A slow wandering gaze for when there is nothing to watch
+pub fn drift(t: f32) -> (f32, f32) { ((t * 0.43).sin() * 0.3 + (t * 1.1).sin() * 0.1, (t * 0.31 + 1.0).sin() * 0.2) }
+/// A quick blink every few seconds, never quite on a beat
+pub fn blink(t: f32) -> f32 { let p = t % 5.3; if p < 0.22 { (p / 0.22 * PI).sin() } else { 0.0 } }
+
+/// The eye at the centre: a true sphere, so the iris narrows as it turns away
+fn eyeball(g: &mut Gfx, r: f32, lw: f32, o: &GyroLook) {
+    let dead = o.life <= 0.0;
+    let l = o.look.0.hypot(o.look.1).max(1e-4);
+    let k = l.min(0.62) / l;
+    let d: V3 = [o.look.0 * k, o.look.1 * k, (1.0 - (l * k).powi(2)).sqrt()];
+    // two directions across the iris
+    let h = d[0].hypot(d[2]);
+    let u: V3 = [d[2] / h, 0.0, -d[0] / h];
+    let v: V3 = [d[1] * u[2], d[2] * u[0] - d[0] * u[2], -d[1] * u[0]];
+    // a point on the ball, `s` out from the centre of the gaze
+    let on = |s: f32, a: f32| { let (c, (y, x)) = ((1.0 - s * s).max(0.0).sqrt(), a.sin_cos()); ((d[0] * c + (u[0] * x + v[0] * y) * s) * r, (d[1] * c + (u[1] * x + v[1] * y) * s) * r) };
+    let ring = |s: f32| { let mut p = Path::new(); for i in 0..=40 { let q = on(s, i as f32 / 40.0 * TAU); if i == 0 { p.mv(q.0, q.1); } else { p.ln(q.0, q.1); } } p };
+    g.disc(0.0, 0.0, r * 1.07, INK);
+    // the white, rounded off by shade toward the rim
+    for (q, c) in [(1.0, 0x2e2744), (0.95, 0x51476d), (0.87, 0x756a90), (0.76, 0x9388ab), (0.6, 0xa89ebd)] { g.disc(-r * (1.0 - q) * 0.3, -r * (1.0 - q) * 0.3, r * q, rgb(c)) }
+    // fine veins creeping in from the rim, more of them as it weakens
+    let sore = 0.3 + 0.6 * (1.0 - o.life) + 0.3 * o.hit;
+    for i in 0..11 {
+        let a = i as f32 / 11.0 * TAU + (i * i) as f32 * 0.37;
+        let mut p = Path::new();
+        for j in 0..5 { let q = on(0.97 - j as f32 * 0.075, a + (j as f32 * 2.1 + i as f32).sin() * 0.07); if j == 0 { p.mv(q.0, q.1); } else { p.ln(q.0, q.1); } }
+        g.stroke(&p, lw * 0.4, rgb(0xd0385e).a(sore.min(1.0)), 0.0);
+    }
+    // iris: dark bed, fibres in both of the stage's colours, a bright limbal ring
+    let (iris, pup) = (0.64, 0.26 + 0.08 * o.pulse - 0.06 * o.hit);
+    g.fill(&ring(iris + 0.05), INK);
+    g.fill(&ring(iris), mix(rgb(0x0c0918), o.c, 0.4));
+    for i in 0..36 { let a = i as f32 / 36.0 * TAU; let (p, q) = (on(pup + 0.02, a), on(iris - if i % 3 == 0 { 0.03 } else { 0.1 + 0.05 * (i as f32 * 2.4).sin() }, a + 0.05)); g.seg(p.0, p.1, q.0, q.1, lw * 0.5, if i % 2 == 0 { o.c } else { o.d }, 0.2) }
+    g.stroke(&ring(iris), lw * 0.9, o.c, 0.6);
+    g.fill(&ring(pup), rgb(0x05030a));
+    g.stroke(&ring(pup), lw * 0.6, o.d, 0.5);
+    // the light stays put while the eye turns under it
+    g.disc(-r * 0.27 + d[0] * r * 0.45, -r * 0.3 + d[1] * r * 0.45, r * 0.1, Col::WHITE);
+    g.disc(r * 0.2 + d[0] * r * 0.45, r * 0.24 + d[1] * r * 0.45, r * 0.045, Col::WHITE.a(0.7));
+    // lids
+    let shut = if dead { 1.0 } else { o.lid.max(o.hit * 0.65).clamp(0.0, 1.0) };
+    if shut > 0.01 {
+        let open = 1.0 - shut;
+        const N: usize = 28;
+        let x = |i: usize| -(i as f32 / N as f32 * PI).cos() * r * 1.02;
+        let y = |i: usize| (i as f32 / N as f32 * PI).sin() * r * 1.02;
+        // the seam sags a little, as a closed eye does
+        let edge = |i: usize, s: f32| y(i) * (s * open + 0.2 * shut);
+        for s in [-1.0, 1.0] {
+            for i in 0..N { let (a, b, c, e) = ((x(i), y(i) * s), (x(i + 1), y(i + 1) * s), (x(i), edge(i, s)), (x(i + 1), edge(i + 1, s))); let f = mix(rgb(0x0c0918), o.c, 0.16); g.tri([a, b, e], f); g.tri([a, e, c], f) }
+            let mut p = Path::new();
+            for i in 0..=N { if i == 0 { p.mv(x(i), edge(i, s)); } else { p.ln(x(i), edge(i, s)); } }
+            g.stroke(&p, lw * 0.9, o.c, 0.5);
+        }
+        if dead { for i in [5, 9, 14, 19, 23] { let (a, b) = (x(i), edge(i, 1.0)); g.seg(a, b, a * 1.12, b + r * 0.2, lw * 0.7, o.c, 0.0) } }
+    }
+    g.stroke(Path::new().circ(0.0, 0.0, r * 1.02), lw, o.d, 0.5);
+}
 
 /// Figures are built once and replayed
 pub struct Art { figs: [Rc<Path>; 10] }
@@ -304,13 +367,13 @@ impl Art {
         g.stroke(&p, 4.0, rgb(s.spec().col), 0.9);
     }
 
-    // ---- the gyroscope: every ring turns on a pivot set in the ring outside it ----
+    // ---- the Ophanim: wheels within wheels, each turning on a pivot set in the one outside it, round a single eye ----
     pub fn gyro(&self, g: &mut Gfx, size: f32, o: GyroLook) {
         struct Ring { r: f32, w: f32, n: usize, m: M3, col: Col }
         let (t, dead) = (o.a, o.life <= 0.0);
         let wob = (1.0 - o.life) * 0.3 + o.hit * 0.35;
         let mut m = if dead { mul(rx(1.05), rz(0.5)) } else { mul(rx(-0.42 + (t * 2.3).sin() * wob), rz(0.2 + (t * 1.9).cos() * wob)) };
-        let rings: Vec<Ring> = [(1.0, 0.075, 0.31, 66), (0.83, 0.06, -0.53, 48), (0.68, 0.052, 0.79, 36), (0.54, 0.045, -1.13, 30), (0.41, 0.038, 1.5, 24)].iter().enumerate().map(|(i, &(r, w, s, n))| {
+        let rings: Vec<Ring> = [(1.0, 0.075, 0.31, 66), (0.83, 0.06, -0.53, 48), (0.68, 0.052, 0.79, 36), (0.58, 0.04, -1.13, 30)].iter().enumerate().map(|(i, &(r, w, s, n))| {
             let f = i as f32;
             let a = if dead { 0.16 * if i % 2 == 1 { -f } else { f } } else { t * s + f * 1.1 };
             m = mul(m, if i % 2 == 1 { rx(a) } else { ry(a) });
@@ -333,7 +396,7 @@ impl Art {
             let p: Vec<((f32, f32), (f32, f32), f32)> = (0..=k.n).map(|j| { let (s, c) = (j as f32 / k.n as f32 * TAU).sin_cos(); let (x, y) = (c * k.r, s * k.r); (pr(ap(&k.m, x, y, k.w)), pr(ap(&k.m, x, y, -k.w)), ap(&k.m, x, y, 0.0)[2]) }).collect();
             let on: Vec<usize> = (0..k.n).filter(|&j| (p[j].2 + p[j + 1].2 >= 0.0) == front).collect();
             g.alpha = base * lit * if front { 1.0 } else { 0.42 };
-            for &j in &on { let (a, b, c, d) = (p[j].0, p[j].1, p[j + 1].0, p[j + 1].1); let f = rgb(0x0c0918).a(if front { 0.92 } else { 0.6 }); g.tri([a, c, d], f); g.tri([a, d, b], f) }
+            for &j in &on { let (a, b, c, d) = (p[j].0, p[j].1, p[j + 1].0, p[j + 1].1); let f = rgb(0x0c0918).a(if !front { 0.6 } else if i > 1 { 0.3 } else { 0.8 }); g.tri([a, c, d], f); g.tri([a, d, b], f) }
             for &j in &on { for (a, b) in [(p[j].0, p[j + 1].0), (p[j].1, p[j + 1].1)] { g.seg(a.0, a.1, b.0, b.1, lw, k.col, if front { 0.7 } else { 0.0 }) } }
             for &j in &on {
                 let (a, b) = (p[j].0, p[j].1);
@@ -372,18 +435,10 @@ impl Art {
             }
             g.alpha = base;
         };
-        for i in 0..5 { half(g, i, false) }
-        // rotor: axle, flywheel and a star that outruns every ring
-        let inner = rings[4].m;
-        let sp = mul(inner, rz(if dead { 0.0 } else { t * 5.0 }));
-        let (a, b) = (pr(ap(&inner, 0.0, 0.0, 0.4)), pr(ap(&inner, 0.0, 0.0, -0.4)));
-        g.alpha = base * lit;
-        g.seg(a.0, a.1, b.0, b.1, lw, Col::WHITE, 0.0);
-        let mut p = Path::new();
-        for (n, r, off) in [(30, 0.3, 0.0), (30, 0.26, 0.0), (3, 0.27, 0.0), (3, 0.27, PI)] { for k in 0..=n { let (s, c) = (k as f32 / n as f32 * TAU + off).sin_cos(); let q = pr(ap(&sp, c * r, s * r, 0.0)); if k == 0 { p.mv(q.0, q.1) } else { p.ln(q.0, q.1) }; } }
-        g.stroke(&p, lw * 0.9, o.d, 0.6);
-        if !dead { g.glow(0.0, 0.0, size * (0.34 + 0.16 * o.pulse), Col::WHITE, 0.6); g.disc(0.0, 0.0, size * (0.05 + 0.02 * o.pulse), Col::WHITE) }
-        for i in (0..5).rev() { half(g, i, true) }
+        for i in 0..4 { half(g, i, false) }
+        g.alpha = base;
+        eyeball(g, size * 0.51, lw, &o);
+        for i in (0..4).rev() { half(g, i, true) }
         g.pop();
     }
 
@@ -398,7 +453,7 @@ impl Art {
         g.translate(w * if wide { 0.71 } else { 0.5 }, h * if wide { 0.5 } else { 0.485 });
         self.put(g, Fig::Metatron, r * 2.0, t * 0.02, 1.6, rgb(0x5aa2ff).a(0.3), 0.0);
         self.put(g, Fig::Flower, r * 1.5, -t * 0.03, 1.8, GOLD.a(0.4), 0.1);
-        self.gyro(g, r, GyroLook { a: if calm { 4.4 } else { t * 0.55 + 4.4 }, c: GOLD, d: rgb(0x2ff3d0), hit: 0.0, pulse: if calm { 0.0 } else { 0.3 + 0.3 * (t * 1.6).sin() }, life: 1.0, letters: true, bold: 0.75 });
+        self.gyro(g, r, GyroLook { a: if calm { 4.4 } else { t * 0.55 + 4.4 }, c: GOLD, d: rgb(0x2ff3d0), hit: 0.0, pulse: if calm { 0.0 } else { 0.3 + 0.3 * (t * 1.6).sin() }, life: 1.0, letters: true, bold: 0.75, look: if calm { (0.0, 0.0) } else { drift(t) }, lid: if calm { 0.0 } else { blink(t) } });
         g.pop();
     }
 }

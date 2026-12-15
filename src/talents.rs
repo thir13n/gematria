@@ -57,7 +57,7 @@ pub fn branches(s: Shape) -> &'static [Branch; 3] {
     ];
     &T[s as usize]
 }
-/// The gyroscope's own branches, bought with starlight
+/// The Ophanim's own branches, bought with starlight
 pub const GYRO: [Branch; 3] = [
     b("Perfect pitch", "Sends a perfect note up the staff for every 25% of chorus filled", "For every 16% filled", "For every 10% filled"),
     b("Resonance", "Perfect notes are 1.8 times as strong", "3.2 times as strong", "5.8 times as strong"),

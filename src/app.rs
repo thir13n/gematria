@@ -1,7 +1,8 @@
 //! The stage: loads songs, keeps time, turns game events into light, and runs the heads-up display.
 use crate::analysis::{Analyser, BeatMap};
-use crate::art::{dashes, Art, FoeLook, GyroLook, Palette, TowerLook, BAD, GOLD, INK, PALETTES};
+use crate::art::{blink, dashes, drift, Art, FoeLook, GyroLook, Palette, TowerLook, BAD, GOLD, INK, PALETTES};
 use crate::audio::{Audio, Cue};
+use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::save::Save;
 use crate::sim::*;
@@ -52,11 +53,14 @@ struct Cut { k: CutKind, t: f32, d: f32 }
 #[derive(Clone, Copy, Default)]
 struct Pose { hit: f32, pop: f32, n: f32, spin: f32, aim: f32, to: f32 }
 
+/// A shape being carried from one circle to another, in world units
+pub struct Drag { pub from: usize, pub x: f32, pub y: f32, pub start: (f32, f32), pub moved: bool }
+
 pub struct App {
     pub gfx: Gfx, art: Art, pub audio: Audio, pub sv: Save, pub songs: Vec<Rc<Song>>, pub song: Rc<Song>, pub run: Option<Run>, credited: f64, pub bonus: f64,
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
-    pub lay: Rc<Layout>, tall: Rc<Layout>, wide: Rc<Layout>, pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
-    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32,
+    pub lay: Rc<Layout>, lays: HashMap<(usize, bool), Rc<Layout>>, pub drag: Option<Drag>, pub moving: Option<usize>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
+    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, resync: f64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
@@ -87,11 +91,10 @@ pub fn boot() -> Result<(), JsValue> {
     gfx.build_atlas(&doc);
     let calm = window().match_media("(prefers-reduced-motion:reduce)").ok().flatten().is_some_and(|m| m.matches());
     let songs = songs();
-    let (tall, wide) = (Layout::tall(), Layout::wide());
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: tall.clone(), tall, wide, sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
-        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, t: 0.0, last: now(), frames: 0, last_buy: -1, resync: 0.0, soft: [0.3; 4], pal: 0, bars: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false), lays: HashMap::new(), drag: None, moving: None, slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, resync: 0.0, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
@@ -200,8 +203,12 @@ impl App {
         let w = window().inner_width().unwrap().as_f64().unwrap() as f32;
         let h = window().inner_height().unwrap().as_f64().unwrap() as f32;
         self.gfx.resize(w, h, (window().device_pixel_ratio() as f32).min(self.density));
-        self.lay = if w / h > 1.05 { self.wide.clone() } else { self.tall.clone() };
-        if let Some(r) = &mut self.run { r.lay = self.lay.clone() }
+        let key = (self.pal, w / h > 1.05);
+        let lay = self.lays.entry(key).or_insert_with(|| maps::build(key.0, key.1)).clone();
+        // a drag survives a change of size or sharpness, but not a change of map
+        if !Rc::ptr_eq(&lay, &self.lay) { self.drag = None }
+        self.lay = lay;
+        if let Some(r) = &mut self.run { if Rc::ptr_eq(&r.map, &self.song.map) { r.lay = self.lay.clone() } }
         let height = |id: &str, d: f32| { let v = el::<HtmlElement>(id).offset_height() as f32; if v > 0.0 { v } else { d } };
         let (top, bot) = (height("top", 100.0), height("bar", 84.0));
         let room = h - top - bot + 14.0;
@@ -235,6 +242,8 @@ impl App {
         el::<HtmlElement>("hud").set_hidden(false);
         let _ = el::<HtmlElement>("title").class_list().add_1("out");
         let rank = self.sv.rank(s.id).cur;
+        self.run = None;
+        self.resize();
         let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
         run.auto_chorus = self.sv.set.chorus;
         self.run = Some(run);
@@ -327,6 +336,26 @@ impl App {
         }
     }
 
+    pub fn slot_at(&self, x: f32, y: f32, pad: f32) -> Option<usize> {
+        let far = |s: &(f64, f64)| (s.0 as f32 - x).hypot(s.1 as f32 - y);
+        self.lay.slots.iter().enumerate().filter(|(_, s)| far(s) < pad).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
+    }
+    /// Trade two circles' shapes, or move one to an empty circle. `from_at` is where the carried shape was let go.
+    pub fn trade(&mut self, a: usize, b: usize, from_at: Option<(f32, f32)>) {
+        if a == b { return }
+        let p = |i: usize| (self.lay.slots[i].0 as f32, self.lay.slots[i].1 as f32);
+        let (pa, pb) = (p(a), p(b));
+        let hand = from_at.unwrap_or(pa);
+        self.sv.crew.swap(a, b);
+        self.pose.swap(a, b);
+        self.slide[b] = (hand.0 - pb.0, hand.1 - pb.1);
+        self.slide[a] = (pb.0 - pa.0, pb.1 - pa.1);
+        if let Some(r) = &mut self.run { r.traded(a, b) }
+        for i in [a, b] { if self.sv.crew[i].is_some() { self.level_flash(i) } }
+        self.bought();
+        self.save();
+    }
+
     // ---- events become light and sound ----
     fn spark(&mut self, x: f32, y: f32, c: Col, n: usize, v: f32) {
         for _ in 0..n { if self.sparks.len() >= 320 { return } let a = rnd() * TAU; let s = v * (0.3 + rnd()); self.sparks.push(Spark { x, y, vx: a.cos() * s, vy: a.sin() * s, l: 1.0, d: 1.6 + rnd() * 1.6, r: 3.0 + rnd() * 5.0, c }) }
@@ -387,7 +416,7 @@ impl App {
                     self.ring(x, y, if spent { 85.0 } else { 55.0 }, GOLD, 0.3);
                 }
                 GameEvent::Leak => { self.cue(Cue::Leak, -kills); self.shake = (self.shake + 0.45).min(1.0); self.gyro_hit = 1.0; ui::replay("hp", "hurt") }
-                GameEvent::Broken => { self.audio.muffle(true); self.banner("The gyroscope has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
+                GameEvent::Broken => { self.audio.muffle(true); self.banner("Ophanim has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
                 GameEvent::Chorus => { self.cut = Some(Cut { k: CutKind::Gyro, t: 0.0, d: 1.35 }); self.cue(Cue::Chorus, -1); self.shake = (self.shake + 0.3).min(1.0) }
                 GameEvent::Wave(i) => {
                     if i == 0 || self.cut.as_ref().is_some_and(|c| c.t < 0.6) { continue }
@@ -481,27 +510,30 @@ impl App {
         // the staff: five strings, each moved by its own part of the music
         {
             let g = &mut self.gfx;
-            let p = &lay.pts;
-            let pt = |i: usize, v: f32| (p[i].x as f32 + p[i].nx as f32 * v, p[i].y as f32 + p[i].ny as f32 * v);
-            let far = (-1400.0, p[0].y as f32);
-            let mut base = Path::new();
-            base.mv(far.0, far.1);
-            for i in 0..p.len() { let q = pt(i, 0.0); base.ln(q.0, q.1); }
-            g.stroke(&base, 108.0, Col { a: 1.0, ..mix(rgb(pal.g), pc, 0.3 + 0.25 * pulse * e) }, 0.0);
-            g.stroke(&base, 101.0, rgb(0x06040d), 0.0);
+            // the figure the map was cut from, resting under the staff
+            if lay.under > 0.0 { g.push(); g.translate(lay.heart.0 as f32, lay.heart.1 as f32); self.art.put(g, pal.fig, lay.under as f32, 0.0, 2.2, pc.a(0.3 + 0.14 * pulse * e), 0.2); g.pop() }
+            // every track runs on past its first point, off the edge of the screen
+            let far = |p: &[TrackPoint], v: f32| { let (a, b) = (p[0], p[3]); let l = (b.x - a.x).hypot(b.y - a.y); let (ux, uy) = ((a.x - b.x) / l, (a.y - b.y) / l); ((a.x + ux * 1800.0) as f32 + a.nx as f32 * v, (a.y + uy * 1800.0) as f32 + a.ny as f32 * v) };
+            let pt = |p: &[TrackPoint], i: usize, v: f32| (p[i].x as f32 + p[i].nx as f32 * v, p[i].y as f32 + p[i].ny as f32 * v);
+            let beds: Vec<Path> = lay.tracks.iter().map(|p| { let mut b = Path::new(); let f = far(p, 0.0); b.mv(f.0, f.1); for i in (0..p.len()).step_by(2) { let q = pt(p, i, 0.0); b.ln(q.0, q.1); } b }).collect();
+            for b in &beds { g.stroke(b, 108.0, Col { a: 1.0, ..mix(rgb(pal.g), pc, 0.3 + 0.25 * pulse * e) }, 0.0) }
+            for b in &beds { g.stroke(b, 101.0, rgb(0x06040d), 0.0) }
             let swing = if calm { 0.3 } else { (-ph * 3.4).exp() };
-            for l in 0..5 {
-                let f = l as f32;
-                let b = match l { 0 | 1 => bands[0], 2 => bands[1], 3 => (bands[1] + bands[2]) / 2.0, _ => bands[2] };
-                let amp = (1.0 + 10.0 * b * (0.35 + 0.65 * swing)) * if calm { 0.3 } else { 1.0 } * if broken { 0.2 } else { 1.0 };
-                let (fq, o) = (0.16 + 0.13 * f, (f - 2.0) * 18.0);
-                let mut s = Path::new();
-                s.mv(far.0, far.1 + o);
-                for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4) * if calm { 0.25 } else { 1.0 }).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(i, v); s.ln(x, y); }
-                g.stroke(&s, 3.4 + 1.8 * b * swing, if l % 2 == 1 { pd } else { pc }.a(if broken { 0.3 } else { 0.5 + 0.5 * b }), 0.6);
+            for p in &lay.tracks {
+                for l in 0..5 {
+                    let f = l as f32;
+                    let b = match l { 0 | 1 => bands[0], 2 => bands[1], 3 => (bands[1] + bands[2]) / 2.0, _ => bands[2] };
+                    let amp = (1.0 + 10.0 * b * (0.35 + 0.65 * swing)) * if calm { 0.3 } else { 1.0 } * if broken { 0.2 } else { 1.0 };
+                    let (fq, o) = (0.16 + 0.13 * f, (f - 2.0) * 18.0);
+                    let mut s = Path::new();
+                    let q = far(p, o);
+                    s.mv(q.0, q.1);
+                    for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4) * if calm { 0.25 } else { 1.0 }).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(p, i, v); s.ln(x, y); }
+                    g.stroke(&s, 3.4 + 1.8 * b * swing, if l % 2 == 1 { pd } else { pc }.a(if broken { 0.3 } else { 0.5 + 0.5 * b }), 0.6);
+                }
+                // bar lines of light run down the staff with the beat
+                if !broken && !calm { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(p, i, -36.0), pt(p, i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
             }
-            // a bar line of light runs down the staff with the beat
-            if !broken && !calm { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(i, -36.0), pt(i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
         }
         if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = c.reach() as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
 
@@ -514,7 +546,15 @@ impl App {
         // towers
         let afford = self.sv.gold >= hire_cost(self.sv.hired());
         for i in 0..SLOTS {
-            let (x, y) = (lay.slots[i].0 as f32, lay.slots[i].1 as f32);
+            let (mut x, mut y) = (lay.slots[i].0 as f32, lay.slots[i].1 as f32);
+            // a traded shape glides to its new circle
+            let sl = &mut self.slide[i];
+            if calm { *sl = (0.0, 0.0) }
+            let k = (-dt * 12.0).exp();
+            *sl = (sl.0 * k, sl.1 * k);
+            x += sl.0;
+            y += sl.1;
+            let held = self.drag.as_ref().is_some_and(|d| d.moved && d.from == i);
             let f = &mut self.pose[i];
             f.hit *= (-dt * 9.0).exp();
             f.pop *= (-dt * 4.0).exp();
@@ -524,7 +564,7 @@ impl App {
             let g = &mut self.gfx;
             g.push();
             g.translate(x, y);
-            if let Some(c) = self.sv.crew[i] {
+            if held { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, pd, true, 0.0) } else if let Some(c) = self.sv.crew[i] {
                 self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
                 let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
@@ -536,14 +576,28 @@ impl App {
             } else { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, if afford { pd } else { rgb(0x9a93b5) }, afford, beat) }
             g.pop();
         }
-        // the gyroscope, with its balance as a halo
+        // where a carried or moving shape may land
+        let over = self.drag.as_ref().filter(|d| d.moved).map(|d| (d.from, self.slot_at(d.x, d.y, 120.0)));
+        if let Some(from) = over.map(|o| o.0).or(self.moving) {
+            let g = &mut self.gfx;
+            for (i, s) in lay.slots.iter().enumerate() { if i == from { continue } let hot = over.is_some_and(|o| o.1 == Some(i)); g.push(); g.translate(s.0 as f32, s.1 as f32); dashes(g, if hot { 104.0 } else { 96.0 }, 14, 0.5, if calm { 0.0 } else { t * 0.5 }, if hot { 7.0 } else { 3.0 }, GOLD.a(if hot { 1.0 } else { 0.6 })); g.pop() }
+        }
+        // the Ophanim, with its balance as a halo
         {
             self.gyro_hit *= (-dt * 3.0).exp();
+            // the eye follows a carried shape, else Cacophony, else whichever note has come closest
+            let eye = (lay.heart.0 as f32, lay.heart.1 as f32);
+            let prey = self.run.as_ref().and_then(|r| r.foes.iter().filter(|f| !f.dead && f.d > 0.0).max_by(|a, b| (a.kind == FoeKind::Cacophony, a.d).partial_cmp(&(b.kind == FoeKind::Cacophony, b.d)).unwrap()).map(|f| (f.x as f32, f.y as f32)));
+            let mark = self.drag.as_ref().filter(|d| d.moved).map(|d| (d.x, d.y)).or(prey);
+            let aim = mark.map_or_else(|| if calm { (0.0, 0.0) } else { drift(t) }, |m| { let (x, y) = (m.0 - eye.0, m.1 - eye.1); let l = x.hypot(y).max(1.0); let k = (l / 420.0).min(1.0) * 0.6 / l; (x * k, y * k) });
+            let k = 1.0 - (-dt * 7.0).exp();
+            self.gaze = (self.gaze.0 + (aim.0 - self.gaze.0) * k, self.gaze.1 + (aim.1 - self.gaze.1) * k);
+            let lid = if calm { 0.0 } else { blink(t) };
             if !broken && !self.paused { self.gyro_a += dt * if calm { 0.12 } else { 0.35 + 1.5 * e + if chorus { 1.6 } else { 0.0 } } }
             let g = &mut self.gfx;
             g.push();
             g.translate(lay.heart.0 as f32 + if calm { 0.0 } else { (t * 50.0).sin() * self.gyro_hit * 7.0 }, lay.heart.1 as f32);
-            self.art.gyro(g, 112.0, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: self.gyro_hit * if calm { 0.3 } else { 1.0 }, pulse: if calm { 0.0 } else { pulse * e }, life: if broken { 0.0 } else { hp.max(0.05) }, letters: false, bold: 1.0 });
+            self.art.gyro(g, 112.0, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: self.gyro_hit * if calm { 0.3 } else { 1.0 }, pulse: if calm { 0.0 } else { pulse * e }, life: if broken { 0.0 } else { hp.max(0.05) }, letters: false, bold: 1.0, look: self.gaze, lid });
             let mut p = Path::new();
             p.circ(0.0, 0.0, 148.0);
             g.stroke(&p, 9.0, INK.a(0.8), 0.0);
@@ -556,7 +610,7 @@ impl App {
         let mut order: Vec<&Foe> = run.foes.iter().collect();
         order.sort_by(|a, b| a.y.total_cmp(&b.y));
         for f in order {
-            let n = &lay.pts[((f.d * TRACK_N as f64) as usize).min(TRACK_N)];
+            let n = &lay.tracks[f.track.min(lay.tracks.len() - 1)][((f.d * TRACK_N as f64) as usize).min(TRACK_N)];
             let (x, y) = ((f.x + n.nx * f.off) as f32, (f.y + n.ny * f.off) as f32 - 6.0 * beat);
             let z = (f.d as f32 / 0.02 + 0.2).min(1.0) * 1.12;
             g.push();
@@ -574,7 +628,7 @@ impl App {
         }
         // the perfect ones, coming the other way
         for p in &run.perfects {
-            for j in 1..9 { let q = lay.at((p.d + j as f64 * 0.007).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
+            for j in 1..9 { let q = lay.at(p.track, (p.d + j as f64 * 0.007).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
             g.push();
             g.translate(p.x as f32, p.y as f32 - 4.0 * beat);
             self.art.perfect(g, GOLD, if calm { 0.0 } else { t }, (p.power / p.max) as f32);
@@ -626,6 +680,12 @@ impl App {
             if p.l > 0.0 { let r = p.r * p.l; g.tri([(p.x, p.y - r * 1.5), (p.x + r * 1.3, p.y + r), (p.x - r * 1.3, p.y + r)], p.c.a((p.l * 1.6).min(1.0))) }
         }
         self.sparks.retain(|p| p.l > 0.0);
+        if let Some(d) = self.drag.as_ref().filter(|d| d.moved) { if let Some(c) = self.sv.crew[d.from] {
+            let to = over.and_then(|o| o.1).map_or((d.x, d.y), |i| (lay.slots[i].0 as f32, lay.slots[i].1 as f32));
+            let reach = c.reach() as f32;
+            g.push(); g.translate(to.0, to.1); g.disc(0.0, 0.0, reach, rgb(c.id.spec().col).a(0.12)); dashes(g, reach, 48, 0.55, 0.0, 4.0, rgb(c.id.spec().col)); g.pop();
+            g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
+        } }
         for f in &mut self.floats {
             f.l -= dt * 1.4;
             f.y -= dt * 46.0;
@@ -663,7 +723,7 @@ impl App {
             CutKind::Gyro => {
                 g.push();
                 g.translate(if calm { 0.0 } else { (1.0 - inn) * w * 0.5 }, 0.0);
-                self.art.gyro(g, bh * 1.25, GyroLook { a: self.gyro_a * 1.5, c: rgb(pal.c), d: rgb(pal.d), hit: 0.0, pulse: 0.6, life: 1.0, letters: true, bold: 0.8 });
+                self.art.gyro(g, bh * 1.25, GyroLook { a: self.gyro_a * 1.5, c: rgb(pal.c), d: rgb(pal.d), hit: 0.0, pulse: 0.6, life: 1.0, letters: true, bold: 0.8, look: (0.0, 0.0), lid: 0.0 });
                 g.pop();
                 if !calm { for i in 0..12 { let (y, x) = streak(i, 2.6); let l = w * (0.1 + 0.2 * (i as f32 * 0.37).fract()); if (x + l / 2.0).abs() > w * 0.3 { g.seg(x, y * bh, x + l, y * bh, 1.5 + (i % 3) as f32, Col::WHITE.a(0.8), 0.0) } } }
                 rgb(pal.c)
@@ -701,7 +761,7 @@ impl App {
             g.translate(x + p.w / 2.0, y + p.h / 2.0);
             let m = p.w.min(p.h);
             match p.shape {
-                None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0 }),
+                None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0, look: if calm { (0.0, 0.0) } else { drift(t) }, lid: if calm { 0.0 } else { blink(t) } }),
                 Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, s, 78.0, TowerLook { t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
             }
             g.pop();
@@ -749,4 +809,4 @@ impl App {
         ui::timeline(&self.bars, &bosses, (self.sim_time() / dur).min(1.0));
     }
 }
-fn mix(a: Col, b: Col, k: f32) -> Col { Col { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 } }
+pub fn mix(a: Col, b: Col, k: f32) -> Col { Col { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 } }
