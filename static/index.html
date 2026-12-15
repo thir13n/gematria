@@ -58,6 +58,20 @@ window.gemPass = async (what, json) => {
     throw e?.name === 'NotAllowedError' ? 'No passkey was used. Try again when you are ready.' : e?.name === 'NotSupportedError' || e?.name === 'ConstraintError' ? 'This device needs a screen lock, such as a PIN or fingerprint, before it can make a passkey.' : 'The passkey did not work. Please try again.';
   }
 };
+// Google's own sign-in button, fetched only once the account sheet has a place for it. Resolves when it has been used.
+let gsi;
+window.gemGoogle = async (client, nonce) => {
+  gsi ??= new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = ok; s.onerror = () => { gsi = undefined; s.remove(); no('blocked') }; document.head.append(s) });
+  await gsi;
+  return new Promise((ok, no) => {
+    const at = document.getElementById('gbtn');
+    if (!at) return no('closed');
+    google.accounts.id.initialize({ client_id: client, nonce, callback: r => ok(r.credential), auto_select: false, ux_mode: 'popup' });
+    at.replaceChildren();
+    document.getElementById('gsec').hidden = false;
+    google.accounts.id.renderButton(at, { type: 'standard', theme: 'filled_black', size: 'large', text: 'continue_with', shape: 'rectangular', logo_alignment: 'center', locale: 'en', width: Math.min(400, Math.max(200, at.clientWidth)) });
+  });
+};
 window.gemCopy = t => navigator.clipboard.writeText(t).then(() => 'Copied.', () => 'Could not copy. Press and hold the code to select it.').then(m => { const n = document.getElementById('anote'); if (n) n.textContent = m; });
 init().catch(e => { console.error(e); document.getElementById('intro').textContent = 'The game could not load. Check your connection and reload the page.'; });
 </script>

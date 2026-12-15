@@ -23,14 +23,15 @@ pub struct Meta { /// empty when signed out
     pub name: String, id: String, /// the progress here is this account's, not a guest's
     owned: bool, rev: u64, device: String }
 #[derive(Deserialize, Clone)]
-pub struct State { id: String, name: String, rev: u64, mine: bool, heard: u64, at: f64, save: Option<String>, #[serde(default)] code: Option<String> }
+pub struct State { id: String, name: String, rev: u64, mine: bool, heard: u64, at: f64, save: Option<String>, #[serde(default)] code: Option<String>, /// a Google account is linked, and it was how they got in just now
+    #[serde(default)] google: bool, #[serde(default)] backup: bool }
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum View { #[default] Join, Recover, Code, Me, Choose }
 #[derive(Default)]
 pub struct Cloud { pub meta: Meta, view: View, /// this device and the account agree on whose turn it is to save
     settled: bool, busy: bool, last: f64, /// the last of this device's saves known to have arrived
     sent: u64, /// the account's save, until the player has seen to it
-    found: Option<State>, code: String, /// a score made before signing in
+    found: Option<State>, code: String, google: bool, /// a score made before signing in
     pub waiting: Option<Entry>, from: Option<Sheet> }
 
 fn storage() -> Option<web_sys::Storage> { window().local_storage().ok()? }
@@ -83,8 +84,10 @@ async fn arrived(st: State) {
         let code = st.code.clone();
         // a code must be seen before anything that could reload the page
         if let Some(c) = code { a.cloud.code = c; a.adopt(&st); if st.rev == 0 { a.settle(st); } else { a.cloud.found = Some(st) } return a.account(View::Code) }
-        let name = st.name.clone();
+        let (name, backup) = (st.name.clone(), st.backup);
         if a.settle(st) != Verdict::Ask {
+            // back by the spare way in: the next time should be easier
+            if backup && !a.wiped { a.account(View::Me); return later("Welcome back. Add a passkey for this device and you will not need Google next time.".into()) }
             if a.sheet == Some(Sheet::Account) { a.close() }
             a.toast(&board.and_then(|b| b.rank).map_or(format!("Signed in as {name}."), |r| format!("Signed in as {name}. You are number {r} this week.")));
         }
@@ -112,7 +115,7 @@ impl App {
         self.toast("You have been signed out. Sign in to keep saving to your account.");
     }
     /// This is who is playing now
-    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; (m.id, m.name) = (s.id.clone(), s.name.clone()); m.store(); self.who() }
+    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; (m.id, m.name) = (s.id.clone(), s.name.clone()); m.store(); self.cloud.google = s.google; self.who() }
     fn settle(&mut self, s: State) -> Verdict {
         let same = self.cloud.meta.id == s.id && self.cloud.meta.owned;
         let here = Here { same, blank: self.main(|sv| sv.blank()), rev: self.cloud.meta.rev, n: self.sv.n };
@@ -180,15 +183,16 @@ impl App {
         let field = |id: &str, l: &str, go: &str, more: &str| format!(r#"<label class="field" for="{id}">{l}<input type="text" id="{id}" data-go="{go}" autocapitalize="none" autocorrect="off" spellcheck="false" {more}></label>"#);
         let name = esc(&self.cloud.meta.name);
         let html = match v {
-            View::Join => format!(r#"<div class="hd"><h2>Your account</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn gold" id="gomake" data-acc data-a="acc-make">Create account</button></div><p class="fine">You confirm with Face ID, a fingerprint or your device’s PIN. There is no password and we never ask for an email. We store your username, progress and scores.</p><h3>Already have one?</h3><div class="row"><button class="btn alt" data-acc data-a="acc-in">Sign in</button><button class="btn alt" data-acc data-a="acc-lost">Use a recovery code</button></div>"#,
+            View::Join => format!(r#"<div class="hd"><h2>Your account</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn gold" id="gomake" data-acc data-a="acc-make">Create account</button></div><p class="fine">You confirm with Face ID, a fingerprint or your device’s PIN. There is no password and we never ask for an email. We store your username, progress and scores.</p><h3>Already have one?</h3><div class="row"><button class="btn alt" data-acc data-a="acc-in">Sign in</button><button class="btn alt" data-acc data-a="acc-lost">Use a recovery code</button></div>{}"#,
                 if let Some(e) = &self.cloud.waiting { format!("Your score of <b>{}</b> is waiting. With an account it goes on the leaderboard, and your progress follows you to any device.", fmt(e.score)) } else { "Keep your progress on every device, and play for a place on the weekly leaderboard. What you have done so far comes with you.".into() },
-                field("uname", "Pick a username", "gomake", r#"maxlength="16" autocomplete="username" aria-describedby="anote""#)),
-            View::Recover => format!(r#"<div class="hd"><h2>Use a recovery code</h2>{CLOSE}</div><p>This is the code you were given when you made your account.</p>{}{}{NOTE}<div class="row"><button class="btn gold" id="gorec" data-acc data-a="acc-recover">Sign in</button><button class="btn alt" data-acc data-a="account">Back</button></div>"#,
-                field("uname", "Username", "gorec", r#"maxlength="16" autocomplete="username""#), field("ucode", "Recovery code", "gorec", r#"maxlength="40" autocomplete="off" aria-describedby="anote""#)),
-            View::Code => format!(r#"<div class="hd"><h2>Save this code</h2></div><p>If you ever lose your passkey, this is the only way back into <b>{name}</b>. Keep it somewhere safe: we cannot show it again.</p><p class="code num" id="ccode">{}</p>{NOTE}<div class="row"><button class="btn alt" data-a="acc-copy">Copy</button><button class="btn gold" data-a="acc-saved">I’ve saved it</button></div>"#, self.cloud.code),
-            View::Me => format!(r#"<div class="hd"><h2>{name}</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn alt" id="goname" data-acc data-a="acc-name">Change username</button></div><h3>Signing in</h3><div class="row"><button class="btn alt" data-acc data-a="acc-add">Add a passkey<small>For this device</small></button><button class="btn alt" data-acc data-a="acc-code">New recovery code<small>Replaces the old one</small></button></div><div class="row" style="margin-top:8px"><button class="btn alt" data-acc data-a="acc-out">Sign out</button></div><details><summary>Delete account</summary><p>This removes your username, saved progress and scores from our server for good. Progress on this device stays.</p>{}<div class="row" style="margin-top:10px"><button class="btn alt" id="godel" data-acc data-a="acc-delete">Delete my account</button></div></details>"#,
+                field("uname", "Pick a username", "gomake", r#"maxlength="16" autocomplete="username" aria-describedby="anote""#), google_box("", "Linked a Google account? It can sign you in.")),
+            View::Recover => format!(r#"<div class="hd"><h2>Use a recovery code</h2>{CLOSE}</div><p>This is the code you were given when you made your account.</p>{}{}{NOTE}<div class="row"><button class="btn gold" id="gorec" data-acc data-a="acc-recover">Sign in</button><button class="btn alt" data-acc data-a="account">Back</button></div>{}"#,
+                field("uname", "Username", "gorec", r#"maxlength="16" autocomplete="username""#), field("ucode", "Recovery code", "gorec", r#"maxlength="40" autocomplete="off" aria-describedby="anote""#), google_box("Lost the code too?", "If you linked a Google account, it can sign you in.")),
+            View::Code => format!(r#"<div class="hd"><h2>Save this code</h2></div><p>If you ever lose your passkey, this gets you back into <b>{name}</b>. Keep it somewhere safe: we cannot show it again.</p><p class="code num" id="ccode">{}</p>{NOTE}<div class="row"><button class="btn alt" data-a="acc-copy">Copy</button><button class="btn gold" data-a="acc-saved">I’ve saved it</button></div>{}"#, self.cloud.code, if self.cloud.google || self.cloud.found.is_some() { String::new() } else { google_box("Add a second way back", "Link a Google account and you can get in without the passkey or the code.") }),
+            View::Me => format!(r#"<div class="hd"><h2>{name}</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn alt" id="goname" data-acc data-a="acc-name">Change username</button></div><h3>Signing in</h3><div class="row"><button class="btn alt" data-acc data-a="acc-add">Add a passkey<small>For this device</small></button><button class="btn alt" data-acc data-a="acc-code">New recovery code<small>Replaces the old one</small></button></div><div class="row" style="margin-top:8px"><button class="btn alt" data-acc data-a="acc-out">Sign out</button></div>{}<details><summary>Delete account</summary><p>This removes your username, saved progress and scores from our server for good. Progress on this device stays.</p>{}<div class="row" style="margin-top:10px"><button class="btn alt" id="godel" data-acc data-a="acc-delete">Delete my account</button></div></details>"#,
                 if self.cloud.settled { "Your progress is saved to your account as you play." } else { "Your account cannot be reached right now. Progress is safe on this device and will catch up." },
-                field("uname", "Username", "goname", &format!(r#"maxlength="16" autocomplete="username" value="{name}""#)), field("dname", "Type your username to confirm", "godel", r#"maxlength="16" autocomplete="off""#)),
+                field("uname", "Username", "goname", &format!(r#"maxlength="16" autocomplete="username" value="{name}""#)),
+                if self.cloud.google { r#"<h3>Google backup</h3><p>A Google account is linked. It can sign you in if you lose your passkey and recovery code.</p><div class="row"><button class="btn alt" data-acc data-a="acc-goff">Remove Google backup</button></div>"#.into() } else { google_box("Google backup", "Link a Google account and you can get back in even without your passkey or recovery code. We do not keep your name or email.") }, field("dname", "Type your username to confirm", "godel", r#"maxlength="16" autocomplete="off""#)),
             View::Choose => {
                 let there: Save = self.cloud.found.as_ref().and_then(|s| s.save.as_deref()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
                 let at = self.cloud.found.as_ref().map_or(0.0, |s| s.at);
@@ -197,6 +201,7 @@ impl App {
             }
         };
         self.show(Sheet::Account, &html);
+        if doc().get_element_by_id("gbtn").is_some() { google(v) }
     }
     /// The account sheet is closing. False if it must stay.
     pub fn account_closing(&mut self) -> bool {
@@ -241,14 +246,20 @@ impl App {
                 struct N { name: String }
                 let n = ask::<N>("name", json!({ "name": name })).await.map_err(oops)?.name;
                 app(|a| { a.cloud.meta.name = n.clone(); a.cloud.meta.store(); a.who(); a.account(View::Me) });
-                sleep_note(format!("You are now {n}."));
+                later(format!("You are now {n}."));
                 Ok(())
             }) }
             "acc-add" => run("Waiting for your device…", async move {
                 let o = ask::<serde_json::Value>("add", json!({})).await.map_err(oops)?;
                 let k = passkey("make", o).await?;
                 ask::<serde_json::Value>("added", k).await.map_err(oops)?;
-                sleep_note("Passkey added. You can sign in with it from now on.".into());
+                later("Passkey added. You can sign in with it from now on.".into());
+                Ok(())
+            }),
+            "acc-goff" => run("Removing…", async move {
+                ask::<serde_json::Value>("google-off", json!({})).await.map_err(oops)?;
+                app(|a| { a.cloud.google = false; a.account(View::Me) });
+                later("Google backup removed.".into());
                 Ok(())
             }),
             "acc-code" => run("Making a new code…", async move {
@@ -269,7 +280,7 @@ impl App {
             "acc-delete" => { let name = typed("dname"); run("Deleting…", async move {
                 ask::<serde_json::Value>("delete", json!({ "name": name })).await.map_err(oops)?;
                 app(|a| { a.cloud.meta.forget(); a.cloud.settled = false; a.who(); a.account(View::Join) });
-                sleep_note("Your account is gone. Progress on this device is still here.".into());
+                later("Your account is gone. Progress on this device is still here.".into());
                 Ok(())
             }) }
             _ => {}
@@ -293,10 +304,39 @@ impl App {
         true
     }
 }
+/// Where Google's button goes. It stays hidden until the button is there, or for good if the server has none to offer.
+fn google_box(head: &str, why: &str) -> String { format!(r#"<div id="gsec" hidden>{}<p>{why}</p><div id="gbtn"></div></div>"#, if head.is_empty() { String::new() } else { format!("<h3>{head}</h3>") }) }
+/// Put Google's own button on the sheet, and see to it when it is pressed
+fn google(v: View) {
+    #[derive(Deserialize)]
+    struct G { client: Option<String>, nonce: String }
+    let adding = matches!(v, View::Me | View::Code);
+    spawn_local(async move {
+        let Ok(G { client: Some(client), nonce }) = ask::<G>("google", json!({})).await else { return };
+        let Some(f) = js_sys::Reflect::get(&window(), &"gemGoogle".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
+        let Ok(p) = f.call2(&window(), &client.into(), &nonce.into()) else { return };
+        // resolves only when someone has been through Google's window
+        let Ok(c) = JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await else { return };
+        let body = json!({ "credential": c.as_string(), "device": device() });
+        run("Checking with Google…", async move {
+            let r = if adding { ask::<serde_json::Value>("google-add", body).await.map(|_| None) } else { ask::<State>("google-in", body).await.map(Some) };
+            match r {
+                Ok(Some(st)) => arrived(st).await,
+                Ok(None) => {
+                    app(|a| { a.cloud.google = true; if a.sheet == Some(Sheet::Account) && a.cloud.view == v { a.account(v) } });
+                    later("Google backup added.".into());
+                }
+                // the challenge is spent, so a second try needs a fresh button
+                Err(o) => { let t = oops(o); google(v); return Err(t) }
+            }
+            Ok(())
+        });
+    });
+}
 /// The copy of the game that runs inside a chat has no server behind it
 fn oops_here(o: Oops) -> String { if o.nowhere() { "Accounts live at gematria.monstrdev.com. If that is where you are, the server cannot be reached right now.".into() } else { oops(o) } }
 /// `run` clears the note when it finishes, so a good result is said just after
-fn sleep_note(t: String) { spawn_local(async move { crate::ui::sleep(30).await; note(&t) }) }
+fn later(t: String) { spawn_local(async move { crate::ui::sleep(30).await; note(&t) }) }
 /// Send a save. If another device got there first, the two have to be settled.
 async fn deliver(body: serde_json::Value, last: bool) -> Result<(), Oops> {
     let n = body["n"].as_u64().unwrap_or(0);

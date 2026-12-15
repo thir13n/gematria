@@ -83,3 +83,4 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:700;min-height:44px;d
 .pick{display:block;width:100%;text-align:left;background:var(--ink2);border:1.5px solid var(--ac);border-radius:14px;padding:14px 16px;margin-top:10px;transition:transform var(--fast) var(--out)}.pick:active{transform:scale(.98)}.pick b{display:block;font-size:18px}.pick span{display:block}.pick small{color:var(--dim);font-size:14px}
 #title .link{background:#0b0814d9;border-radius:12px;padding:0 14px}
 #sheet p+.row{margin-top:12px}#sheet .anote+.row{margin-top:0}#sheet .anote:empty{min-height:.4em}#sheet .fine+h3{margin-top:24px}#sheet h3+.row{margin-top:8px}
+#gsec{margin-top:24px}#gsec p{margin:4px 0 10px}#gbtn{min-height:44px;display:flex;justify-content:center;color-scheme:light}

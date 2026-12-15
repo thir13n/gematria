@@ -1,6 +1,8 @@
 // Tries the server's accounts, saves and leaderboard, honest and otherwise, against a running copy:
 //   npx wrangler dev --port 8799 --local      then      node tests/server.mjs http://localhost:8799
+// For the Google part, give wrangler: --var GOOGLE_CLIENT:test-client --var GOOGLE_CERTS:http://127.0.0.1:8798/certs
 import { webcrypto as crypto, createHash, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 const B = process.argv[2] ?? 'http://localhost:8799', HOST = new URL(B).hostname;
 const enc = b => Buffer.from(b).toString('base64url'), sha = b => createHash('sha256').update(b).digest();
 let bad = 0, n = 0;
@@ -75,7 +77,7 @@ for (const [what, m] of [['no save', { n: 1, base: 1 }], ['text', { n: 1, base: 
 is('too big', (await a.post('save', { device: a.device, n: 9, base: 4, save: { x: 'y'.repeat(61_000) } })).status, 413);
 is('apart', await st(b), [0, false, 0, null]);
 r = await a.post('erase', { device: a.device }); is('erased', [r.rev, await st(a)], [5, [5, true, 0, null]]);
-const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
+const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
 g.cookie = '__Host-gematria=' + enc(crypto.getRandomValues(new Uint8Array(32))); is('made-up cookie', (await g.post('state')).status, 401);
 // ---- who may ask ----
 is('another site', (await a.post('state', {}, { origin: 'https://evil.example' })).status, 403); is('no site', (await a.post('state', {}, { origin: '' })).status, 403);
@@ -87,6 +89,28 @@ is('others signed out', [(await a.post('state')).status, (await a2.post('state')
 o = await c.post('add'); is('add', (await c.post('added', await c.make(o.challenge))).ok, true); is('in with the new key', (await Object.assign(new Player(), { id: c.id, pair: c.pair }).enter()).name, N('Ada'));
 o = await c.post('add'); const stolen = await c.make(o.challenge); is("add to another's", (await b.post('added', stolen)).status, 400);
 is('rename: taken', (await c.post('name', { name: N('Bea') })).status, 409); is('rename: rude', (await c.post('name', { name: 'shithead' })).status, 400); is('rename', (await c.post('name', { name: N('Adie') })).name, N('Adie')); is('old name free', (await new Player().post('new', { name: N('Ada') })).status, 200);
+// ---- Google as a backup ----
+if ((await new Player().post('google')).client === 'test-client') {
+  const rsa = () => crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const real = await rsa(), fake = await rsa(), kid = 'k' + tail, jwk = { ...(await crypto.subtle.exportKey('jwk', real.publicKey)), kid };
+  const certs = createServer((_, w) => w.end(JSON.stringify({ keys: [jwk] }))).listen(8798);
+  const token = async (claims, { pair = real, head = {} } = {}) => { const j = o => enc(JSON.stringify(o)), b = j({ alg: 'RS256', kid, ...head }) + '.' + j({ iss: 'https://accounts.google.com', aud: 'test-client', exp: Date.now() / 1000 + 600 | 0, ...claims }); return b + '.' + enc(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, Buffer.from(b))) };
+  const go = async (p, path, claims = {}, how) => p.post(path, { credential: await token({ sub: 'g1' + tail, nonce: (await p.post('google')).nonce, ...claims }, how), device: p.device });
+  const d = new Player(); await d.join(N('Dot')); const out = () => new Player();
+  is('google: not linked', (await go(out(), 'google-in')).status, 404);
+  is('google: guest cannot link', (await go(out(), 'google-add')).status, 401);
+  for (const [what, claims, how] of [['another game', { aud: 'someone-else' }], ['another issuer', { iss: 'https://evil.example' }], ['expired', { exp: 1000 }], ['forged', {}, { pair: fake }], ['unsigned', {}, { head: { alg: 'none' } }], ['another algorithm', {}, { head: { alg: 'HS256' } }], ['unknown key', {}, { head: { kid: 'zz' } }], ['made-up challenge', { nonce: 'x' }], ['no person', { sub: '' }]]) is(`google: ${what}`, (await go(d, 'google-add', claims, how)).status, 403);
+  is("google: another player's challenge", (await d.post('google-add', { credential: await token({ sub: 'g1' + tail, nonce: (await b.post('google')).nonce }) })).status, 403);
+  is("google: a guest's challenge", (await d.post('google-add', { credential: await token({ sub: 'g1' + tail, nonce: (await out().post('google')).nonce }) })).status, 403);
+  is('google: linked', [(await go(d, 'google-add')).ok, (await d.post('state')).google], [true, true]);
+  is('google: taken', (await go(b, 'google-add')).status, 409);
+  const w = out(), t = await token({ sub: 'g1' + tail, nonce: (await w.post('google')).nonce });
+  r = await w.post('google-in', { credential: t }); is('google: in', [r.status, r.name, r.backup], [200, N('Dot'), true]); is('google: replayed', (await out().post('google-in', { credential: t })).status, 403);
+  is('google: changed for another', [(await go(w, 'google-add', { sub: 'g2' + tail })).ok, (await go(out(), 'google-in')).status, (await go(out(), 'google-in', { sub: 'g2' + tail })).status], [true, 404, 200]);
+  is('google: removed', [(await d.post('google-off')).ok, (await go(out(), 'google-in', { sub: 'g2' + tail })).status, (await d.post('state')).google], [true, 404, false]);
+  await go(d, 'google-add'); await d.post('delete', { name: N('Dot') }); is('google: gone with the account', (await go(out(), 'google-in')).status, 404);
+  certs.close();
+} else console.log('(no Google client: skipping that part)');
 // ---- guessing ----
 const q = new Player(), t = []; for (let i = 0; i < 12; i++) t.push((await q.post('recover', { name: N('Bea'), code: 'x' + i })).status); is('guesses stop', [t.filter(s => s === 403).length, t.at(-1)], [10, 429]);
 const f = new Player(), u = []; for (let i = 0; i < 95; i++) u.push((await f.post('board')).status); is('floods stop', [u[0], u.at(-1)], [200, 429]);

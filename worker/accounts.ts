@@ -1,5 +1,5 @@
 // Accounts and cloud saves, in one small database. It holds a username, the public half of each passkey, a hash of the
-// recovery code and the game's save: no email, no password, nothing that would let a reader of it sign in.
+// recovery code, a hash of a linked Google id, and the game's save: no email, no password, nothing that would let a reader of it sign in.
 import { DurableObject } from "cloudflare:workers";
 import { type Key } from "./passkey";
 import { fold } from "./names";
@@ -8,7 +8,7 @@ const DAY = 86_400_000;
 const STAY = 180 * DAY;
 export type Person = { id: string; name: string };
 /** A save as the game sees it: `mine` if this device wrote it, `heard` the last of this device's saves to arrive */
-export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null };
+export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null; google: boolean };
 
 export class Accounts extends DurableObject {
   sql = this.ctx.storage.sql;
@@ -23,6 +23,7 @@ export class Accounts extends DurableObject {
       CREATE INDEX IF NOT EXISTS staying ON stays (person);
       CREATE TABLE IF NOT EXISTS asks (challenge TEXT PRIMARY KEY, what TEXT NOT NULL, person TEXT, name TEXT, until INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS saves (person TEXT PRIMARY KEY, rev INTEGER NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL, save TEXT);
+      CREATE TABLE IF NOT EXISTS links (google TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS heard (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;`);
   }
   /** At most `most` of one kind of request from one place in `span` ms; kept in memory only */
@@ -36,10 +37,10 @@ export class Accounts extends DurableObject {
   }
   one<T extends Record<string, SqlStorageValue>>(q: string, ...v: SqlStorageValue[]) { return this.sql.exec<T>(q, ...v).toArray()[0] as T | undefined }
 
-  /** Remember a challenge for five minutes. It can be answered once. */
-  ask(challenge: string, what: string, person: string | null, name: string | null) {
+  /** Remember a challenge, for five minutes unless told otherwise. It can be answered once. */
+  ask(challenge: string, what: string, person: string | null, name: string | null, life = 300_000) {
     this.sql.exec("DELETE FROM asks WHERE until < ?", Date.now());
-    this.sql.exec("INSERT INTO asks VALUES (?, ?, ?, ?, ?)", challenge, what, person, name, Date.now() + 300_000);
+    this.sql.exec("INSERT INTO asks VALUES (?, ?, ?, ?, ?)", challenge, what, person, name, Date.now() + life);
   }
   answer(challenge: string, what: string) {
     const r = this.one<{ person: string | null; name: string | null; until: number }>("SELECT person, name, until FROM asks WHERE challenge = ? AND what = ?", challenge, what);
@@ -62,6 +63,17 @@ export class Accounts extends DurableObject {
     return true;
   }
   used(key: string, count: number) { if (count > 0) this.sql.exec("UPDATE keys SET count = ? WHERE id = ?", count, key) }
+
+  byGoogle(google: string) { return this.one<{ person: string }>("SELECT person FROM links WHERE google = ?", google)?.person ?? null }
+  /** One Google account to a player, and one player to a Google account. Linking another replaces the last. */
+  link(person: string, google: string) {
+    const held = this.byGoogle(google);
+    if (held && held !== person) return false;
+    this.unlink(person);
+    this.sql.exec("INSERT INTO links VALUES (?, ?, ?)", google, person, Date.now());
+    return true;
+  }
+  unlink(person: string) { this.sql.exec("DELETE FROM links WHERE person = ?", person) }
 
   stay(token: string, person: string) {
     this.sql.exec("DELETE FROM stays WHERE until < ?", Date.now());
@@ -90,7 +102,7 @@ export class Accounts extends DurableObject {
     return true;
   }
   remove(person: string) {
-    for (const t of ["keys", "stays", "saves", "heard"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
+    for (const t of ["keys", "stays", "saves", "heard", "links"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
     this.sql.exec("DELETE FROM people WHERE id = ?", person);
   }
 
@@ -99,7 +111,7 @@ export class Accounts extends DurableObject {
     if (!p) return null;
     const s = this.one<{ rev: number; device: string; at: number; save: string | null }>("SELECT rev, device, at, save FROM saves WHERE person = ?", person);
     const n = this.one<{ n: number }>("SELECT n FROM heard WHERE person = ? AND device = ?", person, device)?.n ?? 0;
-    return { id: person, name: p.name, rev: s?.rev ?? 0, mine: s?.device === device, heard: n, at: s?.at ?? 0, save: s?.save ?? null };
+    return { id: person, name: p.name, rev: s?.rev ?? 0, mine: s?.device === device, heard: n, at: s?.at ?? 0, save: s?.save ?? null, google: !!this.one("SELECT google FROM links WHERE person = ?", person) };
   }
   /** Keep a save, unless another device has saved since the one this grew from. Returns the new revision, or 0. */
   keep(person: string, device: string, n: number, base: number, save: string | null) {

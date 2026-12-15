@@ -4,11 +4,12 @@
 // follows the player between devices, and a place on the weekly leaderboard.
 import { Accounts, type Person, type State } from "./accounts";
 import { Board } from "./board";
+import { vouched } from "./google";
 import { fold, wrong } from "./names";
 import { ALGS, claimed, digest, made, random, signed, site } from "./passkey";
 export { Accounts, Board };
 
-interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts> }
+interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts>; /** empty until there is one, which hides the button */ GOOGLE_CLIENT?: string; /** only for the tests */ GOOGLE_CERTS?: string }
 
 // In the order the weeks run: seconds long, and the most a first-growth run could score, with a little to spare.
 // tests/stages.rs checks these against the game.
@@ -112,12 +113,29 @@ export default {
         if (!id) return no("That username and code do not match.", 403);
         return enter(id, { code });
       }
+      // the button, and a challenge for it; signed in, the answer can only link to whoever asked
+      case "/api/google": {
+        if (!env.GOOGLE_CLIENT) return say({ client: null, nonce: "" });
+        const nonce = random(32);
+        await all.ask(nonce, "google", me?.id ?? null, null, HOUR);
+        return say({ client: env.GOOGLE_CLIENT, nonce });
+      }
+      case "/api/google-in": case "/api/google-add": {
+        const adding = path === "/api/google-add";
+        if (adding && !me) return no("You have been signed out. Sign in to keep saving.", 401);
+        const v = await vouched(m.credential, env.GOOGLE_CLIENT ?? "", env.GOOGLE_CERTS ?? "https://www.googleapis.com/oauth2/v3/certs");
+        const a = v && await all.answer(v.nonce, "google");
+        if (!v || !a || a.person !== (adding ? me!.id : null)) return no("Google’s answer could not be checked. Please try again.", 403);
+        if (adding) return await all.link(me!.id, v.id) ? say({ ok: true }) : no("That Google account is already the backup for another player.", 409);
+        const person = await all.byGoogle(v.id);
+        return person ? enter(person, { backup: true }) : no("That Google account is not linked to a player. Sign in another way, then add it from your account page.", 404);
+      }
       case "/api/out": {
         if (pass) await all.leave(pass);
         return say({ ok: true }, 200, stayFor("", 0));
       }
       // ---- for someone signed in ----
-      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": {
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": {
         if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
         switch (path) {
           case "/api/state": return say(await all.state(me.id, device));
@@ -141,6 +159,7 @@ export default {
             if (!k || a?.person !== me.id || !await all.addKey(me.id, k.key)) return no("That passkey could not be added. Please try again.");
             return say({ ok: true });
           }
+          case "/api/google-off": { await all.unlink(me.id); return say({ ok: true }) }
           case "/api/code": {
             const code = newCode();
             await all.recode(me.id, await codeHash(code));

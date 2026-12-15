@@ -51,7 +51,9 @@ Run `./build.sh` and commit `dist/` with any change to the game.
 
 To try the server locally, copy `wrangler.jsonc` without its `routes` line (with it, wrangler answers as gematria.monstrdev.com and passkeys fail on localhost), run `npx wrangler dev --port 8799 --local -c` with the copy, then `node tests/server.mjs http://localhost:8799`.
 
-Accounts hold a username, the public half of each passkey, a hash of the recovery code, and the game's save. No email and no password. Passkeys belong to `monstrdev.com`, so moving the game to another domain would strand them. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
+The Google backup needs `GOOGLE_CLIENT` in `wrangler.jsonc`, the public ID of a web client made at console.cloud.google.com/auth/clients with `https://gematria.monstrdev.com` as an authorized JavaScript origin. While it is empty the button stays hidden.
+
+Accounts hold a username, the public half of each passkey, a hash of the recovery code, a hash of a linked Google ID, and the game's save. No email and no password. Passkeys belong to `monstrdev.com`, so moving the game to another domain would strand them. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
 
 The game is also served from **gematria.monstrdev.com**. The route is in `wrangler.jsonc`; Cloudflare creates the DNS record and certificate on the first deploy, as long as monstrdev.com is a zone in the same account.
 
