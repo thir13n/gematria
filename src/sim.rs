@@ -305,8 +305,12 @@ pub enum GameEvent {
 pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32, pub gyro: [u8; 3] }
 pub struct Run {
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, hp_k: f64, pay_k: f64,
-    pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, pub t: f64, pub bi: usize, pub pos: f64, pub step: i64, si: usize,
-    pub events: Vec<GameEvent>, pub kills: u32, pub earned: f64, pub meter: f64, pub chorus: u32, pub auto_chorus: bool, pub broken: bool, next_id: u32, lane: usize, sent: usize,
+    pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, /// seconds and beats into the song, as heard
+    pub t: f64, pub bi: usize, pub pos: f64,
+    /// Fast-forward. The song keeps its pace; the stage lives `speed` seconds and beats to each one heard,
+    /// and every wave comes round that many times within its own passage of music.
+    pub speed: u32, pub clock: f64, pub beat: f64, at: f64, pub step: i64,
+    pub events: Vec<GameEvent>, pub kills: u32, pub earned: f64, pub meter: f64, pub chorus: u32, pub auto_chorus: bool, pub broken: bool, pub next_id: u32, lane: usize, sent: usize,
     pub wave: Option<usize>, combo: u32, pub best: u32, pub dealt: [f64; SLOTS], last_tap: f64,
     pub gyro: [u8; 3], pub perfects: Vec<Perfect>, due: Vec<f64>, filled: f64, pub by_gyro: f64, streak: [(u32, u32); SLOTS], shots: [u32; SLOTS],
 }
@@ -314,7 +318,7 @@ impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
         Self { plan: plan(&c.map), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * 1.5f64.powi(c.rank as i32 - 1), lay: c.layout, pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
-            hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, step: -1, si: 0, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
+            hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
     pub fn energy(&self) -> f64 { self.plan.e[self.bi.min(self.plan.e.len() - 1)] }
@@ -334,16 +338,45 @@ impl Run {
         let (x, y) = self.lay.at(track, d);
         self.foes.push(Foe { id: self.next_id, kind, track, hp, max: hp, d, slow: 0.0, drag: 0.5, hold: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
     }
-    pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0, t - self.t); self.tick(crew, dt) } }
+    /// Change the fast-forward without replaying or skipping a shot
+    pub fn pace(&mut self, speed: u32) {
+        if speed == self.speed { return }
+        self.speed = speed;
+        if self.step < 0 { return }
+        self.beat = self.pos * speed as f64;
+        self.step = (self.beat * 4.0).floor() as i64;
+        self.at = self.round(self.pos).0;
+    }
+    /// Where the stage is in its wave list at music beat `p`, and which wave that is
+    fn round(&self, p: f64) -> (f64, Option<usize>) {
+        let w = self.plan.waves.iter().position(|w| p >= w.from as f64 && p < w.to as f64);
+        (w.map_or(p, |i| { let w = &self.plan.waves[i]; let from = w.from as f64; from + ((p - from) * self.speed as f64).rem_euclid((w.to - w.from) as f64) }), w)
+    }
+    /// Run on to `t` seconds into the song
+    pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0 / self.speed as f64, t - self.t); self.t += dt; self.tick(crew, dt * self.speed as f64) } }
     fn tick(&mut self, crew: &Crew, dt: f64) {
-        self.t += dt;
+        self.clock += dt;
         let p = self.beat_at(self.t);
         self.pos = p;
-        let st = (p * 4.0).floor() as i64;
+        self.beat = p * self.speed as f64;
+        let st = (self.beat * 4.0).floor() as i64;
+        let (at, w) = self.round(p);
         let bl = (self.map.beats[self.bi + 1] - self.map.beats[self.bi]) / 1000.0;
-        let ph = p - p.floor();
-        while self.si < self.plan.spawns.len() && self.plan.spawns[self.si].0 <= p { let k = self.plan.spawns[self.si].1; self.si += 1; self.spawn(k, 0.0) }
-        let w = self.plan.waves.iter().position(|w| p >= w.from as f64 && p < w.to as f64);
+        let ph = self.beat - self.beat.floor();
+        // everything the wave list passed since the last tick; on a new wave or a new round, the tail of the old one first
+        let due: Vec<FoeKind> = {
+            let old = self.wave.map(|i| &self.plan.waves[i]);
+            let start = w.map_or(0.0, |i| self.plan.waves[i].from as f64);
+            let s = &self.plan.spawns;
+            let cut = |v: f64| s.partition_point(|x| x.0 <= v);
+            let fresh = w != self.wave || at < self.at;
+            let tail = if fresh { old.map_or(0..0, |o| { let a = cut(self.at); a..s.partition_point(|x| x.0 < o.to as f64).max(a) }) } else { 0..0 };
+            let head = if fresh { s.partition_point(|x| x.0 < start) } else { cut(self.at) };
+            let reach = if w.is_some() { cut(at).max(head) } else { head };
+            s[tail].iter().chain(&s[head..reach]).map(|x| x.1).collect()
+        };
+        self.at = at;
+        for k in due { self.spawn(k, 0.0) }
         if w.is_some() && w != self.wave { self.wave = w; self.emit(GameEvent::Wave(w.unwrap())) }
         // the notes surge forward on each beat
         let pulse = 0.45 + 1.65 * (-ph * 3.0).exp();
@@ -365,8 +398,8 @@ impl Run {
             if self.hp <= 0.0 { self.hp = 0.0; self.broken = true; self.emit(GameEvent::Broken) }
         }
         self.duel(crew, dt / (PERFECT_BEATS * bl), bl);
-        while self.step < st { self.step += 1; if self.step >= 0 { self.play(crew, self.step) } }
-        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hits).into_iter().partition(|h| h.t <= self.t);
+        while self.step < st { self.step += 1; if self.step >= 0 { self.play(crew, (at * 4.0).floor() as i64) } }
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hits).into_iter().partition(|h| h.t <= self.clock);
         self.hits = rest;
         for h in due { self.land(h, crew) }
         self.foes.retain(|f| !f.dead);
@@ -395,7 +428,7 @@ impl Run {
             let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force;
             self.shots[i] += 1;
             let shot = self.shots[i];
-            let now = self.t;
+            let now = self.clock;
             let mut new = vec![];
             let mut hit = |f: &Foe, m: f64, delay: f64| new.push(Hit { t: now + delay, foe: f.id, d: d * m, band: k.band as i32, slot: Some(i), attack: k.attack, by: Some(*c) });
             let pick = if k.attack == Attack::Heavy { *near.iter().max_by(|&&a, &&b| self.foes[a].hp.total_cmp(&self.foes[b].hp)).unwrap() } else { near[0] };
@@ -534,10 +567,10 @@ impl Run {
         let every = [100.0, 25.0, 16.0, 10.0][self.gyro[0].min(3) as usize];
         while self.filled >= every { self.filled -= every; self.release(if self.gyro[2] >= 2 { 2 } else { 1 }) }
     }
-    fn release(&mut self, n: usize) { let from = self.due.iter().copied().fold(self.t, f64::max); for i in 0..n { self.due.push(from + 0.22 * (i + 1) as f64) } }
+    fn release(&mut self, n: usize) { let from = self.due.iter().copied().fold(self.clock, f64::max); for i in 0..n { self.due.push(from + 0.22 * (i + 1) as f64) } }
     /// Perfect notes set out, run up the staff, and contest every malformed note they meet
     fn duel(&mut self, crew: &Crew, step: f64, bl: f64) {
-        let t = self.t;
+        let t = self.clock;
         let out = self.due.iter().filter(|d| **d <= t).count();
         self.due.retain(|d| *d > t);
         for _ in 0..out {
@@ -597,7 +630,7 @@ impl Run {
             self.fill(g as f64 * 1.5);
             let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
             if let Some(f) = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)) {
-                self.hits.push(Hit { t: self.t + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });
+                self.hits.push(Hit { t: self.clock + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });
             }
         }
         g

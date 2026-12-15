@@ -94,10 +94,26 @@ fn a_tree_strengthens_its_neighbours() {
     assert_eq!(blessing(&c, &lay, 1), 0.0, "a tree does not strengthen itself");
 }
 #[test]
-fn fast_forward_changes_nothing_but_the_wait() {
-    let m = &maps()["dreaming"];
-    let (slow, fast) = (play(m, map_of("dreaming", false), &crew(8), 1.0 / 60.0), play(m, map_of("dreaming", false), &crew(8), 8.0 / 60.0));
-    assert!((slow.earned / fast.earned - 1.0).abs() < 0.02, "{} at 1x, {} at 8x", slow.earned, fast.earned);
+fn fast_forward_multiplies_the_waves_and_keeps_the_song() {
+    for id in SONGS {
+        let m = &maps()[id];
+        let go = |speed: u32, crew: &Crew, jump: bool| {
+            let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of(id, false), rank: 1, base: 1.0, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] });
+            let mut t = 0.0;
+            while t < m.dur { if jump { r.pace([1, 2, 4, 8][(t / 7.0) as usize % 4]) } else { r.pace(speed) } r.advance(crew, t); r.events.clear(); t += 1.0 / 60.0 }
+            r
+        };
+        let n = plan(m).spawns.len() as u32;
+        for k in [1, 2, 4, 8] {
+            let r = go(k, &[None; SLOTS], false);
+            assert_eq!(r.next_id, n * k, "{id} at {k}x");
+            assert!((r.t - m.dur).abs() < 0.1 && (r.clock / r.t - k as f64).abs() < 1e-6, "{id} at {k}x");
+        }
+        let (slow, fast, mixed) = (go(1, &crew(20), false), go(8, &crew(20), false), go(1, &crew(20), true));
+        println!("{id}: earned x{:.2} at 8x, shots {:?}, hp {} / {} / {}", fast.earned / slow.earned, mixed.kills, slow.hp, fast.hp, mixed.hp);
+        assert!((fast.earned / slow.earned / 8.0 - 1.0).abs() < 0.1, "{id}");
+        assert!(!fast.broken && !mixed.broken, "{id}");
+    }
 }
 #[test]
 #[ignore = "prints how each shape does alone, averaged over every circle: cargo test solo -- --ignored --nocapture"]
