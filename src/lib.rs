@@ -1,0 +1,51 @@
+//! Gematria: an idle tower defense game conducted by music.
+//!
+//! `analysis` and `sim` are plain Rust and run anywhere, which is how the tests replay whole songs.
+//! Everything else talks to the browser and only builds for WebAssembly.
+pub mod analysis;
+pub mod sim;
+
+#[cfg(target_arch = "wasm32")]
+mod app;
+#[cfg(target_arch = "wasm32")]
+mod art;
+#[cfg(target_arch = "wasm32")]
+mod audio;
+#[cfg(target_arch = "wasm32")]
+mod gfx;
+#[cfg(target_arch = "wasm32")]
+mod save;
+#[cfg(target_arch = "wasm32")]
+mod ui;
+
+#[cfg(target_arch = "wasm32")]
+mod entry {
+    use crate::{app::app, sim::*, ui};
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(start)]
+    pub fn main() {
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        if let Err(e) = crate::app::boot() { ui::fail(&e) }
+    }
+    /// For the browser tests in `tools/`: read the state, jump around a song
+    #[wasm_bindgen]
+    pub fn probe(cmd: &str, v: f64) -> String {
+        app(|a| {
+            match cmd {
+                "seek" => { a.audio.el.set_current_time(v * a.song.rate); a.est = v }
+                "gold" => a.sv.gold = v,
+                "open" => a.sv.un = v as usize,
+                "crew" => for (i, s) in Shape::ALL.iter().enumerate() { a.sv.crew[i] = Some(Tower { id: *s, lvl: [3, 12, 5, 24, 3, 2][i] * v as u32 }) },
+                "play" => { let s = a.songs[v as usize].clone(); a.play(s, None) }
+                "hp" => if let Some(r) = &mut a.run { r.hp = v },
+                "boss" => if let Some(r) = &mut a.run { r.spawn(FoeKind::Cacophony, v) },
+                "flats" => if let Some(r) = &mut a.run { for _ in 0..3 { r.spawn(FoeKind::Flat, v) } },
+                "chorus" => if let Some(r) = &mut a.run { r.meter = 100.0; r.start_chorus(); },
+                _ => {}
+            }
+            let r = a.run.as_ref();
+            format!("est {:.2} t {:.2} kills {} broken {} rank {} bpm {:.1} rate {:.3} gold {:.0} foes {}", a.est, r.map_or(0.0, |r| r.t), r.map_or(0, |r| r.kills), r.is_some_and(|r| r.broken), r.map_or(0, |r| r.rank), a.song.map.bpm, a.song.rate, a.sv.gold, r.map_or(0, |r| r.foes.len()))
+        }).unwrap_or_default()
+    }
+}

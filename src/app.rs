@@ -1,0 +1,696 @@
+//! The stage: loads songs, keeps time, turns game events into light, and runs the heads-up display.
+use crate::analysis::{Analyser, BeatMap};
+use crate::art::{dashes, Art, FoeLook, GyroLook, Palette, TowerLook, BAD, GOLD, INK, PALETTES};
+use crate::audio::{Audio, Cue};
+use crate::gfx::{rgb, Col, Gfx, Path};
+use crate::save::Save;
+use crate::sim::*;
+use crate::ui::{self, el, Sheet};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
+use web_sys::*;
+
+pub struct Song { pub id: &'static str, pub hz: u32, pub name: String, pub short: Option<&'static str>, pub by: &'static str, pub place: &'static str, pub said: &'static str, pub base: f64, pub pay: f64, pub map: Rc<BeatMap>, pub pal: usize, pub rate: f64, pub file: Option<Blob> }
+impl Song { pub fn title(&self) -> &str { self.short.unwrap_or(&self.name) } }
+pub const BAND_COL: [u32; 3] = [0xff6a5c, 0xffd23e, 0x6ff0ff];
+
+pub fn songs() -> Vec<Rc<Song>> {
+    let maps: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
+    type Row = (&'static str, u32, &'static str, Option<&'static str>, &'static str, &'static str, &'static str, f64, f64);
+    const ROWS: [Row; 6] = [
+        ("dreaming", 396, "Dreaming of you", None, "Komiku", "Seed of Life", "Said to release fear and guilt", 1.15, 0.8),
+        ("sunflower", 417, "Champ de tournesol", None, "Komiku", "Golden Spiral", "Said to undo what is stuck", 1.9, 1.5),
+        ("decisive", 528, "Decisive battle with the childhood friend", Some("Decisive battle"), "Komiku", "Flower of Life", "The \u{201c}miracle\u{201d} or \u{201c}love\u{201d} tone", 3.0, 2.2),
+        ("frozen", 639, "Frozen Jungle", None, "Komiku", "Torus", "Said to mend relationships", 4.6, 3.1),
+        ("cyber", 741, "Cyber Anxiety", None, "HoliznaCC0", "Sri Yantra", "Said to wake intuition", 6.6, 4.2),
+        ("techno", 852, "Action Techno", None, "Komiku", "Metatron\u{2019}s Cube", "Said to restore inner order", 9.5, 5.6),
+    ];
+    ROWS.iter().enumerate().map(|(i, r)| Rc::new(Song { id: r.0, hz: r.1, name: r.2.into(), short: r.3, by: r.4, place: r.5, said: r.6, base: r.7, pay: r.8, map: Rc::new(maps[r.0].clone()), pal: i, rate: 1.0, file: None })).collect()
+}
+
+enum FxKind {
+    Ring { x: f32, y: f32, r: f32, c: Col },
+    Bloom { x: f32, y: f32, r: f32 },
+    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, big: bool },
+    Beam { x: f32, y: f32, a: f32, l: f32, c: Col },
+    Chain { x: f32, y: f32, to: Vec<(u32, f32, f32)>, c: Col },
+}
+struct Fx { k: FxKind, t: f32, d: f32 }
+struct Spark { x: f32, y: f32, vx: f32, vy: f32, l: f32, d: f32, r: f32, c: Col }
+struct Float { x: f32, y: f32, s: String, c: Col, z: f32, l: f32 }
+struct Mote { x: f32, y: f32, s: f32, p: f32, n: usize }
+enum CutKind { Gyro, Banner(String, String, Col) }
+struct Cut { k: CutKind, t: f32, d: f32 }
+#[derive(Clone, Copy, Default)]
+struct Pose { hit: f32, pop: f32, n: f32, spin: f32, aim: f32, to: f32 }
+
+pub struct App {
+    pub gfx: Gfx, art: Art, pub audio: Audio, pub sv: Save, pub songs: Vec<Rc<Song>>, pub song: Rc<Song>, pub run: Option<Run>, credited: f64, pub bonus: f64,
+    pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
+    pub lay: Rc<Layout>, tall: Rc<Layout>, wide: Rc<Layout>, pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
+    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32,
+    t: f64, last: f64, frames: u32, last_buy: i64, pub pal: usize, bars: Vec<(f32, usize)>,
+    pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
+}
+thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
+/// Run something with the app; does nothing if it is already in use
+pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
+
+pub fn window() -> Window { web_sys::window().unwrap() }
+pub fn now() -> f64 { window().performance().unwrap().now() / 1000.0 }
+pub fn hidden() -> bool { window().document().unwrap().hidden() }
+fn rnd() -> f32 { js_sys::Math::random() as f32 }
+fn ease(u: f32) -> f32 { 1.0 - (1.0 - u).powi(4) }
+pub fn fmt(n: f64) -> String {
+    let mut n = n.floor();
+    if n < 1e4 { let s = format!("{n}"); return if n >= 1000.0 { format!("{},{}", &s[..s.len() - 3], &s[s.len() - 3..]) } else { s } }
+    const U: [&str; 9] = ["K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc"];
+    let mut i = 0;
+    n /= 1000.0;
+    while n >= 1000.0 && i < U.len() - 1 { n /= 1000.0; i += 1 }
+    format!("{:.*}{}", if n < 10.0 { 2 } else if n < 100.0 { 1 } else { 0 }, n, U[i])
+}
+pub fn mmss(s: f64) -> String { let s = s.max(0.0).round() as u32; format!("{}:{:02}", s / 60, s % 60) }
+
+pub fn boot() -> Result<(), JsValue> {
+    let doc = window().document().unwrap();
+    let canvas: HtmlCanvasElement = doc.get_element_by_id("cv").unwrap().unchecked_into();
+    let mut gfx = Gfx::new(canvas)?;
+    gfx.build_atlas(&doc);
+    let calm = window().match_media("(prefers-reduced-motion:reduce)").ok().flatten().is_some_and(|m| m.matches());
+    let songs = songs();
+    let (tall, wide) = (Layout::tall(), Layout::wide());
+    let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
+    let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
+        cache: HashMap::new(), wiped: false, lay: tall.clone(), tall, wide, sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, t: 0.0, last: now(), frames: 0, last_buy: -1, pal: 0, bars: vec![],
+        sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
+    a.resize();
+    a.theme();
+    ui::pressed("bAuto", a.sv.set.auto);
+    let start: HtmlElement = el("start");
+    start.set_text_content(Some(if a.sv.hired() > 0 { "Resume the tone" } else { "Spin it up" }));
+    start.remove_attribute("disabled")?;
+    APP.with(|c| *c.borrow_mut() = Some(a));
+    // the glyph atlas is redrawn once the display face has arrived
+    spawn_local(async move {
+        if let Ok(f) = js_sys::Reflect::get(&doc, &"fonts".into()) { let f: FontFaceSet = f.unchecked_into(); let _ = JsFuture::from(f.load("400 56px 'Dela Gothic One'")).await; }
+        app(|a| a.gfx.build_atlas(&window().document().unwrap()));
+    });
+    ui::bind();
+    Ok(())
+}
+
+async fn fetch_song(id: &'static str, dur: f64) -> Result<Blob, JsValue> {
+    let r: Response = JsFuture::from(window().fetch_with_str(&format!("music/{id}.mp3"))).await?.unchecked_into();
+    if !r.ok() { return Err("missing".into()) }
+    let parts = js_sys::Array::new();
+    if let Some(body) = r.body() {
+        let rd: ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+        let mut n = 0.0;
+        loop {
+            let c = JsFuture::from(rd.read()).await?;
+            if js_sys::Reflect::get(&c, &"done".into())?.is_truthy() { break }
+            let v: js_sys::Uint8Array = js_sys::Reflect::get(&c, &"value".into())?.unchecked_into();
+            n += v.length() as f64;
+            parts.push(&v);
+            ui::progress((n / (dur * 16000.0)).min(0.97));
+        }
+    } else { parts.push(&JsFuture::from(r.array_buffer()?).await?); }
+    let o = BlobPropertyBag::new();
+    o.set_type("audio/mpeg");
+    Blob::new_with_u8_array_sequence_and_options(&parts, &o)
+}
+async fn start(tk: u32, s: Rc<Song>, after: Option<String>) {
+    let live = || app(|a| a.token == tk).unwrap_or(false);
+    let blob = match &s.file { Some(f) => Some(f.clone()), None => match app(|a| a.cache.get(s.id).cloned()).flatten() { Some(b) => Some(b), None => fetch_song(s.id, s.map.dur).await.ok() } };
+    if !live() { return }
+    let p = app(|a| {
+        let b = blob?;
+        if s.file.is_none() { a.cache.insert(s.id, b.clone()); }
+        if let Some(u) = a.url.take() { let _ = Url::revoke_object_url(&u); }
+        let u = Url::create_object_url_with_blob(&b).ok()?;
+        a.audio.el.set_src(&u);
+        a.url = Some(u);
+        a.audio.rate(s.rate);
+        a.audio.el.play().ok()
+    }).flatten();
+    let ok = match p { Some(p) => JsFuture::from(p).await.is_ok(), None => false };
+    if live() { app(|a| a.begin(s, !ok, after)); }
+}
+/// Decode the player's own file, read its beat map, and nudge its key to the nearest tone
+pub async fn own_song(f: File) {
+    let Some(tk) = app(|a| { a.token += 1; let _ = a.audio.el.pause(); a.playing = false; a.close(); ui::loading(Some("Listening to your song")); a.token }) else { return };
+    let r: Result<Option<Song>, JsValue> = async {
+        let b: js_sys::ArrayBuffer = JsFuture::from(f.array_buffer()).await?.unchecked_into();
+        let d: AudioBuffer = JsFuture::from(OfflineAudioContext::new_with_number_of_channels_and_length_and_sample_rate(1, 1, 22050.0)?.decode_audio_data(&b)?).await?.unchecked_into();
+        if !(30.0..=900.0).contains(&d.duration()) { return Err("Pick a song between 30 seconds and 15 minutes long.".into()) }
+        let mut x = d.get_channel_data(0)?;
+        if d.number_of_channels() > 1 { for (a, b) in x.iter_mut().zip(d.get_channel_data(1)?) { *a = (*a + b) / 2.0 } }
+        let mut an = Analyser::new(x);
+        loop { let p = an.step(1500); ui::progress(p); ui::sleep(0).await; if p >= 1.0 { break } }
+        let mut map = an.finish();
+        Ok(app(|a| {
+            if a.token != tk { return None }
+            let k = &a.songs[a.sv.un.min(5)];
+            let (mut hz, mut rate, mut pal, mut place) = (0, 1.0, 6, "Vesica Piscis");
+            if a.sv.set.tune {
+                let home = 440.0 * 2f64.powf((map.key as f64 - 9.0) / 12.0);
+                let mut best = 9.0f64;
+                for q in &a.songs { let mut d = (q.hz as f64 / home).log2(); d -= d.round(); if d.abs() < best.abs() { best = d; hz = q.hz; pal = q.pal; place = q.place } }
+                rate = 2f64.powf(best);
+                map.beats.iter_mut().for_each(|b| *b = (*b / rate).round());
+                map.dur /= rate;
+                map.bpm *= rate;
+            }
+            let n = f.name();
+            Some(Song { id: "custom", hz, name: n.rsplit_once('.').map_or(n.clone(), |n| n.0.into()), short: None, by: "You", place, said: "", base: k.base, pay: k.pay, map: Rc::new(map), pal, rate, file: Some(f.clone().unchecked_into()) })
+        }).flatten())
+    }.await;
+    app(|a| {
+        if a.token != tk { return }
+        match r {
+            Ok(Some(s)) => a.play(Rc::new(s), None),
+            Ok(None) => {}
+            Err(e) => {
+                ui::loading(None);
+                if a.run.is_some() && !a.ended { a.playing = true; if !a.silent { a.audio.play() } }
+                let m = e.as_string().unwrap_or_default();
+                a.toast(if m.starts_with("Pick") { &m } else { "That file could not be read as audio. Try an MP3 or WAV." });
+            }
+        }
+    });
+}
+
+impl App {
+    pub fn palette(&self) -> &'static Palette { &PALETTES[self.pal] }
+    pub fn theme(&self) { ui::css_var("--ac", self.palette().c); ui::css_var("--ac2", self.palette().d) }
+    pub fn toast(&mut self, s: &str) { let t: HtmlElement = el("toast"); t.set_text_content(Some(s)); let _ = t.class_list().add_1("on"); self.toast_off = now() + 4.2 }
+    pub fn save(&mut self) { if !self.wiped { self.sv.store() } }
+    pub fn resize(&mut self) {
+        let w = window().inner_width().unwrap().as_f64().unwrap() as f32;
+        let h = window().inner_height().unwrap().as_f64().unwrap() as f32;
+        self.gfx.resize(w, h, (window().device_pixel_ratio() as f32).min(self.density));
+        self.lay = if w / h > 1.05 { self.wide.clone() } else { self.tall.clone() };
+        if let Some(r) = &mut self.run { r.lay = self.lay.clone() }
+        let height = |id: &str, d: f32| { let v = el::<HtmlElement>(id).offset_height() as f32; if v > 0.0 { v } else { d } };
+        let (top, bot) = (height("top", 100.0), height("bar", 84.0));
+        let room = h - top - bot + 14.0;
+        let (lw, lh) = (self.lay.w as f32, self.lay.h as f32);
+        self.sc = (w / lw).min(room / lh);
+        self.ox = (w - lw * self.sc) / 2.0;
+        self.oy = top + (room - lh * self.sc) / 2.0 - 4.0;
+        self.timeline_bars();
+    }
+
+    // ---- a song begins and ends ----
+    pub fn play(&mut self, s: Rc<Song>, after: Option<String>) {
+        self.token += 1;
+        self.close();
+        if s.file.is_none() { self.sv.song = s.id.into() }
+        self.playing = false;
+        self.ended = false;
+        self.paused = false;
+        let _ = self.audio.el.pause();
+        ui::loading(Some(&format!("Tuning up: {}", s.title())));
+        spawn_local(start(self.token, s, after));
+    }
+    fn begin(&mut self, s: Rc<Song>, silent: bool, after: Option<String>) {
+        ui::loading(None);
+        self.silent = silent;
+        self.song = s.clone();
+        self.pal = s.pal;
+        self.audio.tune(if s.hz > 0 { s.hz as f64 } else { 440.0 * 2f64.powf((s.map.key as f64 - 9.0) / 12.0) }, s.map.minor == 1);
+        self.audio.muffle(false);
+        self.title = false;
+        el::<HtmlElement>("hud").set_hidden(false);
+        let _ = el::<HtmlElement>("title").class_list().add_1("out");
+        let rank = self.sv.rank(s.id).cur;
+        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart });
+        run.auto_chorus = self.sv.set.chorus;
+        self.run = Some(run);
+        self.resize();
+        self.credited = 0.0;
+        self.bonus = 0.0;
+        self.fx.clear();
+        self.sparks.clear();
+        self.floats.clear();
+        self.last_buy = -1;
+        self.est = 0.0;
+        self.playing = true;
+        self.theme();
+        let hz = if s.hz > 0 { format!("{} Hz", s.hz) } else { String::new() };
+        self.put("sn", if s.hz > 0 { format!("{hz} \u{b7} {}", s.title()) } else { s.title().into() });
+        let second = format!("{} \u{b7} rank {rank}", s.title());
+        self.banner(format!("{hz} {}", s.place).trim().into(), if self.gfx.can_write(&second) { second } else { format!("Rank {rank}") }, rgb(self.palette().c));
+        self.hud();
+        if let Some(t) = after { self.toast(&t) } else if silent { self.toast("The audio could not start, so this stage runs in silence.") }
+        self.hint_at = (self.sv.hired() == 0).then(|| now() + 1.2);
+    }
+    pub fn sim_time(&self) -> f64 { (self.est - self.sv.set.sync / 1000.0).max(0.0) }
+    /// Follow the audio clock smoothly: it only ticks a few times a second on some browsers
+    pub fn step(&mut self, dt: f64) {
+        if !self.playing || self.paused { return }
+        self.est += dt;
+        let dur = self.song.map.dur;
+        if !self.silent {
+            let c = self.audio.el.current_time() / self.song.rate;
+            let d = c - self.est;
+            self.est = if d.abs() > 0.12 { c } else { self.est + d * 0.06 };
+        }
+        let t = self.sim_time().min(dur);
+        let Some(run) = &mut self.run else { return };
+        run.advance(&self.sv.crew, t);
+        let g = run.earned - self.credited;
+        self.credited = run.earned;
+        self.sv.gold += g;
+        self.sv.total += g;
+        let step = run.step;
+        if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } }
+        if if self.silent { self.est >= dur } else { self.audio.el.ended() || self.est >= dur + 0.3 } { self.finish() }
+    }
+    fn finish(&mut self) {
+        self.ended = true;
+        self.playing = false;
+        let Some(run) = &self.run else { return };
+        let (win, rank, earned) = (!run.broken, run.rank, run.earned);
+        let at = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song));
+        let mut news = String::new();
+        let r = self.sv.rank(self.song.id);
+        if win {
+            r.best = r.best.max(rank);
+            r.cur = rank + 1;
+            if at == Some(self.sv.un) && self.sv.un < 5 { self.sv.un += 1; news = format!("New stage open: {}", self.songs[self.sv.un].title()) }
+            self.bonus = (earned * 0.25).round();
+            self.sv.gold += self.bonus;
+            self.sv.total += self.bonus;
+        } else { r.cur = rank.saturating_sub(1).max(1) }
+        self.sv.rate = earned / self.song.map.dur;
+        self.save();
+        let next = match (win, at) { (true, Some(i)) => if news.is_empty() { self.songs[(i + 1) % (self.sv.un + 1)].clone() } else { self.songs[self.sv.un].clone() }, _ => self.song.clone() };
+        self.results(win, next, &news);
+    }
+    pub fn resume(&mut self) { self.paused = false; self.last = now(); if !self.silent && self.playing { self.audio.play() } }
+    /// Timers that must also run while the tab is hidden
+    pub fn chores(&mut self, dt: f64) {
+        let t = now();
+        if self.toast_off > 0.0 && t > self.toast_off { self.toast_off = 0.0; let _ = el::<HtmlElement>("toast").class_list().remove_1("on"); }
+        if self.hint_at.is_some_and(|h| t > h) { self.hint_at = None; self.toast("Tap a circle to draw your first shape, free.") }
+        if let Some(c) = self.countdown {
+            if !matches!(self.sheet, Some(Sheet::Results)) || !self.sv.set.next { self.countdown = None; self.put("cd", String::new()); return }
+            let c = c - dt;
+            self.countdown = Some(c);
+            self.put("cd", format!("in {}", c.max(0.0).ceil()));
+            if c <= 0.0 { self.countdown = None; if let Some(n) = self.next.clone() { self.play(n, None) } }
+        }
+    }
+
+    // ---- events become light and sound ----
+    fn spark(&mut self, x: f32, y: f32, c: Col, n: usize, v: f32) {
+        for _ in 0..n { if self.sparks.len() >= 320 { return } let a = rnd() * TAU; let s = v * (0.3 + rnd()); self.sparks.push(Spark { x, y, vx: a.cos() * s, vy: a.sin() * s, l: 1.0, d: 1.6 + rnd() * 1.6, r: 3.0 + rnd() * 5.0, c }) }
+    }
+    fn float(&mut self, x: f32, y: f32, s: String, c: Col, z: f32) { if self.floats.len() < 26 { self.floats.push(Float { x, y, s, c, z, l: 1.0 }) } }
+    fn ring(&mut self, x: f32, y: f32, r: f32, c: Col, d: f32) { self.fx.push(Fx { k: FxKind::Ring { x, y, r, c }, t: 0.0, d }) }
+    pub fn level_flash(&mut self, i: usize) { self.pose[i].pop = 1.0; let (x, y) = self.lay.slots[i]; self.spark(x as f32, y as f32, rgb(0xffe27a), 6, 190.0) }
+    fn banner(&mut self, a: String, b: String, c: Col) { self.cut = Some(Cut { k: CutKind::Banner(a, b, c), t: 0.0, d: 2.4 }) }
+    fn cue(&mut self, c: Cue, step: i64) { if self.sv.set.sfx > 0.0 && !hidden() { self.audio.cue(c, step) } }
+    fn events(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        let (evs, step, kills) = (std::mem::take(&mut run.events), run.step, run.kills as i64);
+        let gold = rgb(0xffc53a);
+        for e in evs {
+            match e {
+                GameEvent::Fire { slot, shape, to } => {
+                    let k = shape.spec();
+                    let (x, y) = (self.lay.slots[slot].0 as f32, self.lay.slots[slot].1 as f32);
+                    let (id, tx, ty) = (to[0].0, to[0].1 as f32, to[0].2 as f32);
+                    let a = (ty - y).atan2(tx - x);
+                    let p = &mut self.pose[slot];
+                    p.hit = 1.0;
+                    p.n += 1.0;
+                    if k.attack == Attack::Pierce { p.to = a }
+                    self.cue(Cue::Shot(shape), step);
+                    let c = rgb(k.col);
+                    let (k, d) = match k.attack {
+                        Attack::Nova => (FxKind::Bloom { x, y, r: k.range as f32 }, 0.55),
+                        Attack::Pierce => (FxKind::Beam { x, y, a, l: k.range as f32 * 1.45, c }, 0.28),
+                        Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.34),
+                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, big: k.attack == Attack::Splash }, 0.12),
+                    };
+                    self.fx.push(Fx { k, t: 0.0, d });
+                }
+                GameEvent::Hit { x, y, r, dmg, strong, attack, slot } => {
+                    let c = slot.and_then(|i| self.sv.crew[i]).map_or(Col::WHITE, |t| rgb(t.id.spec().col));
+                    if self.sparks.len() < 220 { self.spark(x as f32, y as f32, c, if attack == Attack::Splash { 2 } else { 3 }, 170.0) }
+                    if attack == Attack::Splash && strong { self.shake = (self.shake + 0.06).min(1.0) }
+                    if strong && rnd() < 0.35 { self.float(x as f32, (y - r) as f32, fmt(dmg.max(1.0)), rgb(0xffe27a), 22.0) }
+                }
+                GameEvent::Kill { x, y, kind, pay } => {
+                    let (x, y, boss) = (x as f32, y as f32, kind == FoeKind::Cacophony);
+                    let k = kind.spec();
+                    self.spark(x, y, BAD, if boss { 60 } else { 6 }, if boss { 460.0 } else { 210.0 });
+                    self.ring(x, y, k.r as f32 * 2.0, rgb(0xfff6e4), 0.3);
+                    if k.cost > 2.0 { self.float(x, y - 30.0, format!("+{}", fmt(pay.max(1.0))), gold, if boss { 46.0 } else { 26.0 }) }
+                    if boss { self.shake = 1.0; self.banner("Cacophony resolved".into(), format!("+{} starlight", fmt(pay)), gold) }
+                }
+                GameEvent::Leak => { self.cue(Cue::Leak, -kills); self.shake = (self.shake + 0.45).min(1.0); self.gyro_hit = 1.0; ui::replay("hp", "hurt") }
+                GameEvent::Broken => { self.audio.muffle(true); self.banner("The gyroscope has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
+                GameEvent::Chorus => { self.cut = Some(Cut { k: CutKind::Gyro, t: 0.0, d: 1.35 }); self.cue(Cue::Chorus, -1); self.shake = (self.shake + 0.3).min(1.0) }
+                GameEvent::Wave(i) => {
+                    if i == 0 || self.cut.as_ref().is_some_and(|c| c.t < 0.6) { continue }
+                    let w = self.run.as_ref().unwrap().plan.waves[i].clone();
+                    self.banner(format!("Wave {}", i + 1), if w.boss { "Cacophony rides the drop".into() } else { format!("{} incoming", w.lead().spec().plural) }, if w.boss { BAD } else { rgb(BAND_COL[w.band]) });
+                }
+            }
+        }
+    }
+    /// A tap anywhere on the stage, in world units
+    pub fn beat_tap(&mut self, at: Option<(f32, f32)>) {
+        if !self.playing || self.paused { return }
+        let t = self.sim_time();
+        let Some(run) = &mut self.run else { return };
+        let g = run.tap(&self.sv.crew, t);
+        let (gold, cream) = (rgb(0xffc53a), rgb(0xfff6e4));
+        let c = if g == 2 { gold } else { cream };
+        if let Some((x, y)) = at { self.ring(x, y, [34.0, 60.0, 90.0][g as usize], c, 0.32); if g > 0 { self.float(x, y - 30.0, if g == 2 { "Perfect" } else { "Good" }.into(), c, 34.0) } }
+        if g > 0 { self.cue(Cue::Tap, -5) }
+    }
+    pub fn bought(&mut self) { self.cue(Cue::Buy, -3) }
+    pub fn blip(&mut self) { self.cue(Cue::Tap, -2) }
+
+    // ---- one frame ----
+    pub fn frame(&mut self) {
+        let n = now();
+        let dt = (n - self.last).min(0.1);
+        self.last = n;
+        self.t += dt;
+        self.frames += 1;
+        if !self.title && !hidden() {
+            // give up resolution, never smoothness
+            self.slow = if dt > 0.024 { self.slow + dt as f32 } else { (self.slow - dt as f32 * 2.0).max(0.0) };
+            if self.slow > 2.5 && self.density > 1.0 { self.density -= 0.25; self.slow = 0.0; self.resize() }
+        }
+        self.step(dt);
+        self.events();
+        self.chores(dt);
+        if self.gfx.lost() { let _ = window().location().reload(); return }
+        let (t, dt) = (self.t as f32, dt as f32);
+        if !self.ports.is_empty() && self.frames % 2 == 0 { self.portraits(t) }
+        if self.title {
+            let (w, h, calm) = (self.gfx.w, self.gfx.h, self.sv.set.calm);
+            self.art.title(&mut self.gfx, w, h, if calm { 1.0 } else { t }, calm);
+            self.motes(GOLD, rgb(0x2ff3d0), t, dt, 0.3);
+            self.gfx.flush(rgb(self.palette().g), 0.42, 0.0);
+        } else {
+            self.stage(t, dt);
+            if self.frames % 6 == 0 { self.hud() }
+            if self.frames % 3 == 0 { self.timeline() }
+        }
+    }
+    fn motes(&mut self, c: Col, d: Col, t: f32, dt: f32, e: f32) {
+        let k = if self.sv.set.calm { 0.3 } else { 1.0 };
+        let g = &mut self.gfx;
+        for m in &mut self.motes {
+            m.y -= dt * 0.03 * m.s * (1.0 + e) * k;
+            if m.y < -0.05 { m.y = 1.05; m.x = rnd() }
+            let mut p = Path::new();
+            p.poly(m.n, 5.0 * m.s + 2.0, t * 0.5 * k + m.p, m.x * g.w + (t * m.s * 0.6 + m.p).sin() * 12.0 * k, m.y * g.h);
+            g.stroke(&p, 1.3, if m.n % 2 == 1 { c } else { d }.a(0.2 + 0.4 * (t * 1.2 + m.p).sin().abs()), 0.0);
+        }
+    }
+
+    fn stage(&mut self, t: f32, dt: f32) {
+        let pal = self.palette();
+        let (pc, pd) = (rgb(pal.c), rgb(pal.d));
+        let calm = self.sv.set.calm;
+        let Some(run) = &self.run else { return };
+        let (e, pos, broken, chorus) = (run.energy() as f32, run.pos.max(0.0) as f32, run.broken, run.chorus > 0);
+        let (hp, bands) = ((run.hp / run.max_hp) as f32, [0, 1, 2].map(|b| run.band(b) as f32));
+        let ph = pos - pos.floor();
+        let pulse = (-ph * 4.0).exp();
+        let beat = if calm { pulse * 0.4 } else { pulse };
+        let lay = self.lay.clone();
+        let (w, h) = (self.gfx.w, self.gfx.h);
+        self.art.mandala(&mut self.gfx, pal, w, h, self.oy + lay.h as f32 * self.sc * 0.45, if calm { 0.0 } else { t }, if calm { 0.5 } else { pos / 32.0 }, 0.34 + 0.26 * e, if calm { 0.0 } else { pulse * e });
+        self.motes(pc, pd, t, dt, e);
+        self.shake *= (-dt * 6.0).exp();
+        let sh = if calm { 0.0 } else { self.shake * self.shake * 14.0 * self.sv.set.shake as f32 / 100.0 };
+        let (ox, oy, sc) = (self.ox, self.oy, self.sc);
+        self.gfx.push();
+        self.gfx.translate(ox + (t * 61.0).sin() * sh, oy + (t * 47.0 + 1.0).sin() * sh);
+        self.gfx.scale(sc, sc);
+
+        // the staff: five strings, each moved by its own part of the music
+        {
+            let g = &mut self.gfx;
+            let p = &lay.pts;
+            let pt = |i: usize, v: f32| (p[i].x as f32 + p[i].nx as f32 * v, p[i].y as f32 + p[i].ny as f32 * v);
+            let far = (-1400.0, p[0].y as f32);
+            let mut base = Path::new();
+            base.mv(far.0, far.1);
+            for i in 0..p.len() { let q = pt(i, 0.0); base.ln(q.0, q.1); }
+            g.stroke(&base, 108.0, Col { a: 1.0, ..mix(rgb(pal.g), pc, 0.3 + 0.25 * pulse * e) }, 0.0);
+            g.stroke(&base, 101.0, rgb(0x06040d), 0.0);
+            let swing = (-ph * 3.4).exp();
+            for l in 0..5 {
+                let f = l as f32;
+                let b = match l { 0 | 1 => bands[0], 2 => bands[1], 3 => (bands[1] + bands[2]) / 2.0, _ => bands[2] };
+                let amp = (1.0 + 10.0 * b * (0.35 + 0.65 * swing)) * if calm { 0.3 } else { 1.0 } * if broken { 0.2 } else { 1.0 };
+                let (fq, o) = (0.16 + 0.13 * f, (f - 2.0) * 18.0);
+                let mut s = Path::new();
+                s.mv(far.0, far.1 + o);
+                for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4)).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(i, v); s.ln(x, y); }
+                g.stroke(&s, 3.4 + 1.8 * b * swing, if l % 2 == 1 { pd } else { pc }.a(if broken { 0.3 } else { 0.5 + 0.5 * b }), 0.6);
+            }
+            // a bar line of light runs down the staff with the beat
+            if !broken { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(i, -36.0), pt(i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
+        }
+        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, k.range as f32, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, k.range as f32, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
+
+        // towers
+        let afford = self.sv.gold >= hire_cost(self.sv.hired());
+        for i in 0..SLOTS {
+            let (x, y) = (lay.slots[i].0 as f32, lay.slots[i].1 as f32);
+            let f = &mut self.pose[i];
+            f.hit *= (-dt * 9.0).exp();
+            f.pop *= (-dt * 4.0).exp();
+            f.spin += (f.n - f.spin) * (1.0 - (-dt * 14.0).exp());
+            f.aim += ((f.to - f.aim + PI).rem_euclid(TAU) - PI) * (1.0 - (-dt * 16.0).exp());
+            let f = *f;
+            let g = &mut self.gfx;
+            g.push();
+            g.translate(x, y);
+            if let Some(c) = self.sv.crew[i] {
+                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.4 } else { 1.0 }, spin: f.spin, aim: f.aim, lvl: c.lvl, pulse: beat });
+                let v = format!("Lv {}", c.lvl);
+                let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
+                g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(c.id.spec().col), 0.0);
+                g.seg(-hw, 82.0, hw, 82.0, 31.0, INK, 0.0);
+                g.text(&v, 0.0, 82.0, 24.0, Col::WHITE, None);
+            } else { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, if afford { pd } else { rgb(0x9a93b5) }, afford, beat) }
+            g.pop();
+        }
+        // the gyroscope, with its balance as a halo
+        {
+            self.gyro_hit *= (-dt * 3.0).exp();
+            if !broken && !self.paused { self.gyro_a += dt * if calm { 0.12 } else { 0.35 + 1.5 * e + if chorus { 1.6 } else { 0.0 } } }
+            let g = &mut self.gfx;
+            g.push();
+            g.translate(lay.heart.0 as f32 + if calm { 0.0 } else { (t * 50.0).sin() * self.gyro_hit * 7.0 }, lay.heart.1 as f32);
+            self.art.gyro(g, 112.0, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: self.gyro_hit * if calm { 0.3 } else { 1.0 }, pulse: if calm { 0.0 } else { pulse * e }, life: if broken { 0.0 } else { hp.max(0.05) }, letters: false, bold: 1.0 });
+            let mut p = Path::new();
+            p.circ(0.0, 0.0, 148.0);
+            g.stroke(&p, 9.0, INK.a(0.8), 0.0);
+            if hp > 0.0 { let mut p = Path::new(); p.arc(0.0, 0.0, 148.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * hp.min(0.9999)); g.stroke(&p, 5.0, if hp > 0.4 { pc } else { BAD }, 0.7) }
+            g.pop();
+        }
+        // the malformed
+        let run = self.run.as_ref().unwrap();
+        let g = &mut self.gfx;
+        let mut order: Vec<&Foe> = run.foes.iter().collect();
+        order.sort_by(|a, b| a.y.total_cmp(&b.y));
+        for f in order {
+            let n = &lay.pts[((f.d * TRACK_N as f64) as usize).min(TRACK_N)];
+            let (x, y) = ((f.x + n.nx * f.off) as f32, (f.y + n.ny * f.off) as f32 - 6.0 * beat);
+            let z = (f.d as f32 / 0.02 + 0.2).min(1.0) * 1.12;
+            g.push();
+            g.translate(x, y);
+            g.scale(z, z);
+            self.art.foe(g, &FoeLook { kind: f.kind, id: f.id, slow: f.slow > 0.0, flash: f.flash as f32, t, pulse: if calm { 0.0 } else { pulse }, calm });
+            g.pop();
+            let k = f.kind.spec();
+            if f.hp < f.max && k.cost > 2.0 {
+                let w = k.r as f32 * 2.1;
+                let yy = y - k.r as f32 * if f.kind == FoeKind::Cacophony { 2.1 } else { 2.0 };
+                g.rect(x - w / 2.0 - 2.0, yy - 2.0, w + 4.0, 10.0, INK);
+                g.rect(x - w / 2.0, yy, w * (f.hp / f.max).max(0.0) as f32, 6.0, Col::WHITE);
+            }
+        }
+        // shots and bursts
+        let find = |id: u32, x: f32, y: f32| run.foes.iter().find(|f| f.id == id).map_or((x, y), |f| (f.x as f32, f.y as f32));
+        let mut more = vec![];
+        for f in &mut self.fx {
+            f.t += dt;
+            let u = (f.t / f.d).min(1.0);
+            let q = 1.0 - (1.0 - u).powi(3);
+            let mut p = Path::new();
+            match &mut f.k {
+                FxKind::Ring { x, y, r, c } => { p.poly(6, *r * q, u, *x, *y); g.stroke(&p, 7.0 * (1.0 - u) + 1.5, c.a(1.0 - u), 0.3) }
+                FxKind::Bloom { x, y, r } => {
+                    for i in 0..6 { let a = i as f32 / 6.0 * TAU + u * 0.5; p.circ(*x + a.cos() * *r * q * 0.5, *y + a.sin() * *r * q * 0.5, *r * q * 0.5); }
+                    p.circ(*x, *y, *r * q);
+                    g.stroke(&p, 3.4, rgb(0x9fe8ff).a((1.0 - u) * 0.9), 0.5);
+                }
+                FxKind::Shot { x, y, foe, tx, ty, shape, big } => {
+                    (*tx, *ty) = find(*foe, *tx, *ty);
+                    self.art.shot(g, *shape, *x + (*tx - *x) * u, *y + (*ty - *y) * u, if *big { 26.0 } else { 17.0 }, f.t * 16.0);
+                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: 105.0, c: rgb(shape.spec().col) }, t: 0.0, d: 0.28 }) }
+                }
+                FxKind::Beam { x, y, a, l, c } => { let (s0, s1) = ((u * 1.5 - 0.5).max(0.0) * *l, (u * 1.5).min(1.0) * *l); let (s, k) = a.sin_cos(); g.seg(*x + k * s0, *y + s * s0, *x + k * s1, *y + s * s1, 14.0 * (1.0 - u * 0.6), *c, 1.0) }
+                FxKind::Chain { x, y, to, c } => {
+                    p.mv(*x, *y);
+                    let mut at = (*x, *y);
+                    for (i, t) in to.iter_mut().enumerate() { (t.1, t.2) = find(t.0, t.1, t.2); p.quad((at.0 + t.1) / 2.0, (at.1 + t.2) / 2.0 - if i % 2 == 1 { -50.0 } else { 50.0 }, t.1, t.2); at = (t.1, t.2) }
+                    g.stroke(&p, 9.0, c.a(1.0 - u), 1.0);
+                }
+            }
+        }
+        self.fx.retain(|f| f.t < f.d);
+        self.fx.append(&mut more);
+        for p in &mut self.sparks {
+            p.l -= dt * p.d;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vy += 260.0 * dt;
+            p.vx *= (-1.8 * dt).exp();
+            if p.l > 0.0 { let r = p.r * p.l; g.tri([(p.x, p.y - r * 1.5), (p.x + r * 1.3, p.y + r), (p.x - r * 1.3, p.y + r)], p.c.a((p.l * 1.6).min(1.0))) }
+        }
+        self.sparks.retain(|p| p.l > 0.0);
+        for f in &mut self.floats {
+            f.l -= dt * 1.4;
+            f.y -= dt * 46.0;
+            let a = (f.l * 2.0).clamp(0.0, 1.0);
+            g.text(&f.s, f.x, f.y, f.z * (1.0 + 0.3 * (f.l - 0.85).max(0.0) / 0.15), f.c.a(a), Some(INK.a(a)));
+        }
+        self.floats.retain(|f| f.l > 0.0);
+        g.pop();
+        self.cut_in(t, dt);
+        let shock = if calm { 0.0 } else { self.gyro_hit * self.sv.set.shake as f32 / 100.0 };
+        self.gfx.flush(rgb(pal.g), 0.42, shock);
+    }
+    /// The slanted band that announces waves, bosses and the chorus
+    fn cut_in(&mut self, t: f32, dt: f32) {
+        let pal = self.palette();
+        let calm = self.sv.set.calm;
+        let Some(c) = &mut self.cut else { return };
+        c.t += dt;
+        if c.t >= c.d { self.cut = None; return }
+        let g = &mut self.gfx;
+        let (w, h) = (g.w, g.h);
+        let inn = ease((c.t / 0.28).min(1.0));
+        let out = ((c.t - c.d + 0.2) / 0.2).max(0.0).powi(2);
+        let big = matches!(c.k, CutKind::Gyro);
+        let bh = if big { (h * 0.2).min(w * 0.3) } else { (h * 0.16).min(96.0) };
+        let open = if calm { 1.0 } else { inn * (1.0 - out) };
+        g.push();
+        g.translate(w / 2.0, h * if big { 0.42 } else { 0.3 });
+        g.rotate(-0.09);
+        g.alpha = if calm { inn * (1.0 - out) } else { 1.0 };
+        g.clip_band(Some(bh / 2.0 * open));
+        g.rect(-w * 0.7, -bh / 2.0, w * 1.4, bh, INK.a(if big { 1.0 } else { 0.95 }));
+        let streak = |i: usize, sp: f32| ((i as f32 * 0.618).fract() - 0.5, ((i as f32 * 0.73 + t * sp) % 1.4 - 0.7) * w);
+        let edge = match &c.k {
+            CutKind::Gyro => {
+                g.push();
+                g.translate(if calm { 0.0 } else { (1.0 - inn) * w * 0.5 }, 0.0);
+                self.art.gyro(g, bh * 1.25, GyroLook { a: self.gyro_a * 1.5, c: rgb(pal.c), d: rgb(pal.d), hit: 0.0, pulse: 0.6, life: 1.0, letters: true, bold: 0.8 });
+                g.pop();
+                if !calm { for i in 0..12 { let (y, x) = streak(i, 2.6); let l = w * (0.1 + 0.2 * (i as f32 * 0.37).fract()); if (x + l / 2.0).abs() > w * 0.3 { g.seg(x, y * bh, x + l, y * bh, 1.5 + (i % 3) as f32, Col::WHITE.a(0.8), 0.0) } } }
+                rgb(pal.c)
+            }
+            CutKind::Banner(a, b, col) => {
+                if !calm { for i in 0..9 { let (y, x) = streak(i, 1.4); g.seg(x, y * bh, x + w * 0.25, y * bh, 2.0, col.a(0.35), 0.0) } }
+                let dx = if calm { 0.0 } else { (1.0 - inn) * w * 0.6 - out * w * 0.5 };
+                let fit = |g: &Gfx, s: &str, z: f32| z.min(z * w * 0.9 / g.text_width(s, z).max(1.0));
+                let z = fit(g, a, 34f32.min(w / 13.0).min(bh * 0.36));
+                g.text(a, dx, -bh * 0.16, z, *col, None);
+                let z = fit(g, b, (z * 0.5).max(15.0));
+                g.text(b, -dx, bh * 0.22, z, rgb(0xfff6e4), None);
+                *col
+            }
+        };
+        g.clip_band(None);
+        for s in [-1.0, 1.0] { let y = s * bh / 2.0 * open; g.seg(-w * 0.7, y, w * 0.7, y, if big { 5.0 } else { 3.0 }, edge, 0.4) }
+        if big { g.alpha *= 1.0 - out; g.text("Chorus!", w * 0.16 * if calm { 1.0 } else { inn }, bh * 0.5, (w / 8.0).min(54.0), rgb(0xffc53a), Some(INK)) }
+        g.pop();
+    }
+    /// Menus show live towers: draw them on the stage's own context, then copy them out
+    fn portraits(&mut self, t: f32) {
+        let pos = self.run.as_ref().map_or(t, |r| r.pos.max(0.0) as f32);
+        let beat = (-pos.fract() * 5.0).exp();
+        let calm = self.sv.set.calm;
+        let life = self.run.as_ref().map_or(1.0, |r| if r.broken { 0.0 } else { ((r.hp / r.max_hp) as f32).max(0.05) });
+        let (pc, pd) = (rgb(self.palette().c), rgb(self.palette().d));
+        let (mut x, mut y, mut row) = (0.0f32, 0.0f32, 0.0f32);
+        let mut at = vec![];
+        let g = &mut self.gfx;
+        for p in &self.ports {
+            if x + p.w > g.w { x = 0.0; y += row; row = 0.0 }
+            if y + p.h > g.h { break }
+            g.push();
+            g.translate(x + p.w / 2.0, y + p.h / 2.0);
+            let m = p.w.min(p.h);
+            match p.shape {
+                None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0 }),
+                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, s, 78.0, TowerLook { t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0 }) }
+            }
+            g.pop();
+            at.push((x, y));
+            x += p.w;
+            row = row.max(p.h);
+        }
+        g.flush(rgb(0x17122a), 0.35, 0.0);
+        let d = g.canvas.width() as f64 / g.w as f64;
+        for (p, (x, y)) in self.ports.iter().zip(at) { let _ = p.ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(&g.canvas, x as f64 * d, y as f64 * d, p.w as f64 * d, p.h as f64 * d, 0.0, 0.0, p.canvas.width() as f64, p.canvas.height() as f64); }
+    }
+
+    // ---- heads-up display ----
+    pub fn put(&mut self, id: &'static str, v: String) { if self.texts.get(id) != Some(&v) { ui::text(id, &v); self.texts.insert(id, v); } }
+    pub fn hud(&mut self) {
+        let Some(r) = &self.run else { return };
+        let on = r.chorus > 0;
+        ui::chorus(if on { r.chorus as f64 / 12.0 } else { r.meter / 100.0 }, r.meter >= 100.0 && !on, on);
+        let w = r.wave.unwrap_or(0);
+        let waves = &r.plan.waves;
+        let mut s = format!("Wave {} of {}: {}", w + 1, waves.len(), waves[w].lead().spec().plural);
+        if let Some(n) = waves.get(w + 1) { if r.pos > n.from as f64 - 12.0 { s = format!("Next: {} in {} beats", if n.boss { "Cacophony" } else { n.lead().spec().plural }, (n.from as f64 - r.pos).ceil().max(1.0)) } }
+        let hp = if r.broken { 0.0 } else { r.hp.ceil() };
+        self.put("gv", fmt(self.sv.gold));
+        self.put("hpv", format!("{hp}"));
+        self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
+        self.put("w1", s);
+        self.refresh_prices();
+    }
+    fn timeline_bars(&mut self) {
+        let Some(r) = &self.run else { return };
+        let m = &self.song.map;
+        let n = (el::<HtmlElement>("tl").client_width() / 4).max(1) as usize;
+        self.bars = (0..n).map(|i| {
+            let tm = i as f64 / n as f64 * m.dur * 1000.0;
+            let b = m.beats.partition_point(|v| *v <= tm).saturating_sub(1);
+            ((m.e.get(b).copied().unwrap_or(0.0) / 99.0) as f32, r.plan.waves.iter().find(|z| b >= z.from && b < z.to).map_or(3, |z| z.band))
+        }).collect();
+        self.timeline();
+    }
+    fn timeline(&mut self) {
+        let Some(r) = &self.run else { return };
+        let dur = self.song.map.dur;
+        let bosses: Vec<f64> = r.plan.waves.iter().filter(|w| w.boss).map(|w| r.map.beats[w.from] / 1000.0 / dur).collect();
+        ui::timeline(&self.bars, &bosses, (self.sim_time() / dur).min(1.0));
+    }
+}
+fn mix(a: Col, b: Col, k: f32) -> Col { Col { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 } }

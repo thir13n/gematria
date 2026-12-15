@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gematria",
+  "compatibility_date": "2026-12-01",
+  // Static files only: dist/ is built by build.sh and committed, so Cloudflare needs no Rust toolchain
+  "assets": { "directory": "./dist" }
+}

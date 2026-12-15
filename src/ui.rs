@@ -1,0 +1,412 @@
+//! Menus, the timeline and input.
+use crate::app::{app, fmt, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
+use crate::art::{build, PALETTES};
+use crate::save::{Save, Settings};
+use crate::sim::*;
+use std::rc::Rc;
+use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+use web_sys::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Results }
+pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the gyroscope
+    pub shape: Option<Shape>, pub lvl: u32 }
+
+// ---- small DOM helpers ----
+pub fn doc() -> Document { window().document().unwrap() }
+pub fn el<T: JsCast>(id: &str) -> T { doc().get_element_by_id(id).unwrap_or_else(|| panic!("no #{id}")).unchecked_into() }
+pub fn text(id: &str, v: &str) { if let Some(e) = doc().get_element_by_id(id) { e.set_text_content(Some(v)) } }
+pub fn css_var(k: &str, c: u32) { let _ = doc().document_element().unwrap().unchecked_into::<HtmlElement>().style().set_property(k, &format!("#{c:06x}")); }
+pub fn progress(v: f64) { let _ = el::<HtmlElement>("lb").style().set_property("transform", &format!("scaleX({v})")); }
+pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none()); if let Some(t) = t { text("lt", t); progress(0.0) } }
+pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
+pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
+pub fn chorus(fill: f64, full: bool, on: bool) {
+    let e: HtmlElement = el("cho");
+    if let Some(i) = e.first_element_child() { let _ = i.unchecked_into::<HtmlElement>().style().set_property("transform", &format!("scaleX({fill:.3})")); }
+    let _ = e.class_list().toggle_with_force("full", full);
+    let _ = e.class_list().toggle_with_force("on", on);
+}
+pub async fn sleep(ms: i32) {
+    let p = js_sys::Promise::new(&mut |r, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&r, ms); });
+    let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+}
+fn esc(s: &str) -> String { s.chars().map(|c| if "&<>\"'".contains(c) { format!("&#{};", c as u32) } else { c.to_string() }).collect() }
+fn ctx2d(c: &HtmlCanvasElement) -> CanvasRenderingContext2d { c.get_context("2d").unwrap().unwrap().unchecked_into() }
+fn fit_canvas(c: &HtmlCanvasElement) -> (f64, f64, f64) {
+    let d = window().device_pixel_ratio().min(2.0);
+    let (w, h) = (c.client_width().max(1) as f64, c.client_height().max(1) as f64);
+    c.set_width((w * d) as u32);
+    c.set_height((h * d) as u32);
+    (w, h, d)
+}
+fn hex(c: u32) -> String { format!("#{c:06x}") }
+
+pub fn timeline(bars: &[(f32, usize)], bosses: &[f64], at: f64) {
+    let c: HtmlCanvasElement = el("tl");
+    let (w, h) = (c.client_width() as f64, c.client_height() as f64);
+    if w < 1.0 { return }
+    let d = window().device_pixel_ratio().min(2.0);
+    if c.width() != (w * d) as u32 || c.height() != (h * d) as u32 { fit_canvas(&c); }
+    let x = ctx2d(&c);
+    let _ = x.set_transform(d, 0.0, 0.0, d, 0.0, 0.0);
+    x.clear_rect(0.0, 0.0, w, h);
+    let mut last = (9, 0.0);
+    for (i, (e, b)) in bars.iter().enumerate() {
+        let past = (i as f64 * 4.0) < at * w;
+        let al = if past { 1.0 } else { 0.42 };
+        if last != (*b, al) { x.set_fill_style_str(&BAND_COL.get(*b).map_or("#cbc2e6".into(), |c| hex(*c))); x.set_global_alpha(al); last = (*b, al) }
+        let bh = 3.0 + *e as f64 * (h - 15.0);
+        x.fill_rect(i as f64 * 4.0, h - bh, 3.0, bh);
+    }
+    x.set_global_alpha(1.0);
+    for b in bosses {
+        let p = b * w;
+        x.begin_path();
+        x.move_to(p, 0.8); x.line_to(p + 6.0, 6.8); x.line_to(p, 12.8); x.line_to(p - 6.0, 6.8);
+        x.close_path();
+        x.set_fill_style_str("#ff2f6d");
+        x.fill();
+        x.set_stroke_style_str("#fff");
+        x.set_line_width(1.4);
+        x.stroke();
+    }
+    x.set_fill_style_str("#fff");
+    x.fill_rect(at * w - 1.0, 0.0, 2.0, h);
+}
+fn thumb(c: &HtmlCanvasElement, s: &Song) {
+    let (w, h, d) = fit_canvas(c);
+    let x = ctx2d(c);
+    let _ = x.scale(d, d);
+    let p = &PALETTES[s.pal];
+    x.set_fill_style_str(&hex(p.g));
+    x.fill_rect(0.0, 0.0, w, h);
+    if let Ok(g) = x.create_radial_gradient(w * 0.7, h * 0.5, 0.0, w * 0.7, h * 0.5, w * 0.7) { let _ = g.add_color_stop(0.0, &hex(p.h)); let _ = g.add_color_stop(1.0, &hex(p.g)); x.set_fill_style_canvas_gradient(&g); x.fill_rect(0.0, 0.0, w, h) }
+    let (cx, cy, r) = (w - h * 0.62, h * 0.5, h * 0.6);
+    x.begin_path();
+    for s in build(p.fig).subs { for (i, (a, b)) in s.iter().enumerate() { let (a, b) = (cx + *a as f64 * r, cy + *b as f64 * r); if i == 0 { x.move_to(a, b) } else { x.line_to(a, b) } } }
+    x.set_stroke_style_str(&hex(p.c));
+    x.set_shadow_color(&hex(p.c));
+    x.set_shadow_blur(9.0 * d);
+    x.set_line_width(1.1);
+    x.stroke();
+    x.set_shadow_blur(0.0);
+    x.set_global_alpha(0.5);
+    x.set_fill_style_str(&hex(p.c));
+    let n = 64.0;
+    for i in 0..64 { let e = s.map.e[(i as f64 / n * s.map.e.len() as f64) as usize] / 99.0; let bh = h * (0.03 + 0.17 * e); x.fill_rect(i as f64 * w / n + 1.0, h - bh, w / n - 2.0, bh) }
+}
+
+const STAR: &str = r#"<svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg>"#;
+const CLOSE: &str = r#"<button class="x" data-a="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>"#;
+const BANDS: [&str; 3] = ["bass", "mids", "treble"];
+fn cost_n(l: u32, n: u32) -> f64 { (0..n).map(|i| lvl_cost(l + i)).sum() }
+fn max_n(l: u32, gold: f64) -> u32 { let (mut n, mut c) = (0, 0.0); while n < 500 && c + lvl_cost(l + n) <= gold { c += lvl_cost(l + n); n += 1 } n }
+
+impl App {
+    fn show(&mut self, s: Sheet, html: &str) {
+        let e: HtmlElement = el("sheet");
+        self.sheet = Some(s);
+        e.set_inner_html(html);
+        self.ports.clear();
+        let q = e.query_selector_all("canvas[data-p]").unwrap();
+        for i in 0..q.length() {
+            let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into();
+            let (w, h, _) = fit_canvas(&c);
+            let shape = c.get_attribute("data-p").and_then(|p| p.parse::<usize>().ok()).map(|i| Shape::ALL[i]);
+            let lvl = c.get_attribute("data-l").and_then(|l| l.parse().ok()).unwrap_or(0);
+            self.ports.push(Port { ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, shape, lvl });
+        }
+        let _ = e.class_list().add_1("on");
+        let _ = el::<Element>("veil").class_list().add_1("on");
+        let _ = el::<Element>("hud").set_attribute("inert", "");
+        if let Some(h) = e.query_selector("h2").unwrap() { let _ = e.set_attribute("aria-label", &h.text_content().unwrap_or_default()); }
+        e.set_scroll_top(0);
+        let _ = e.focus();
+    }
+    pub fn close(&mut self) {
+        let Some(was) = self.sheet.take() else { return };
+        self.ports.clear();
+        self.countdown = None;
+        let _ = el::<Element>("sheet").class_list().remove_1("on");
+        let _ = el::<Element>("veil").class_list().remove_1("on");
+        let _ = el::<Element>("hud").remove_attribute("inert");
+        if was == Sheet::Pause && self.paused { self.resume() }
+    }
+    pub fn slot_sheet(&mut self, i: usize) {
+        let Some(c) = self.sv.crew[i] else { return self.hire_sheet(i, false) };
+        let k = c.id.spec();
+        self.texts.remove("ub");
+        self.texts.remove("sl");
+        self.texts.remove("sd");
+        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div class="row" style="margin-top:10px"><button class="btn alt" data-a="swap">Swap shape<small>Keeps the level</small></button></div>"#,
+            k.name, c.id as usize, c.lvl, k.sub, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band]));
+        self.refresh_prices();
+    }
+    /// Keep prices and buttons current while a sheet is open
+    pub fn refresh_prices(&mut self) {
+        match self.sheet {
+            Some(Sheet::Slot(i)) => {
+                let Some(c) = self.sv.crew[i] else { return };
+                let gold = self.sv.gold;
+                let m = max_n(c.lvl, gold);
+                self.put("sl", format!("{}{}", c.lvl, if c.lvl % 10 == 9 { " (next level: \u{d7}1.6)" } else { "" }));
+                self.put("sd", format!("{} a hit", fmt((c.id.spec().dmg * lvl_dmg(c.lvl) * self.sv.mult()).round())));
+                let b = |n: u32, t: String| { let q = cost_n(c.lvl, n.max(1)); format!(r#"<button class="btn gold" data-a="up" data-n="{n}" {}>{t}<small class="num">{STAR}{}</small></button>"#, if n < 1 || q > gold { "disabled" } else { "" }, fmt(q)) };
+                let html = b(1, "+1 level".into()) + &b(10, "+10".into()) + &b(m, if m > 1 { format!("Max +{m}") } else { "Max".into() });
+                if self.texts.get("ub") != Some(&html) {
+                    let row: HtmlElement = el("ub");
+                    let at = doc().active_element().and_then(|f| (0..3).find(|k| row.children().item(*k).as_ref() == Some(&f)));
+                    row.set_inner_html(&html);
+                    if let Some(e) = at.and_then(|k| row.children().item(k)) { let _ = e.unchecked_into::<HtmlElement>().focus(); }
+                    self.texts.insert("ub", html);
+                }
+            }
+            Some(Sheet::Hire { swap, .. }) => {
+                let ok = swap || self.sv.gold >= hire_cost(self.sv.hired());
+                let q = doc().query_selector_all("#sheet .who").unwrap();
+                for i in 0..q.length() { let _ = q.item(i).unwrap().unchecked_into::<Element>().toggle_attribute_with_force("disabled", !ok); }
+            }
+            Some(Sheet::Gyro) => { let _ = el::<Element>("hb").toggle_attribute_with_force("disabled", self.sv.gold < heart_cost(self.sv.heart)); }
+            _ => {}
+        }
+    }
+    fn hire_sheet(&mut self, slot: usize, swap: bool) {
+        let c = hire_cost(self.sv.hired());
+        let cards: String = Shape::ALL.iter().enumerate().map(|(i, s)| { let k = s.spec(); format!(r#"<button class="who" data-a="hire" data-id="{i}"><canvas data-p="{i}"></canvas><b>{}</b><em>{}</em>{}. Strong on {}.</button>"#, k.name, k.rhythm, k.what, BANDS[k.band]) }).collect();
+        let note = if swap { "The level stays.".into() } else if c > 0.0 { format!(r#"Costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each new circle costs more."#, fmt(c)) } else { "Your first shape is free.".into() };
+        self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><p>{note}</p><div class="crew">{cards}</div>"#, if swap { "Swap in" } else { "Draw which shape?" }));
+        self.refresh_prices();
+    }
+    pub fn gyro_sheet(&mut self) {
+        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>The gyroscope</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>While it spins, the tone holds. Malformed notes that reach it knock it off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Fans</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div>"#,
+            20 + 6 * (self.sv.heart - 1), fmt(self.sv.fans), self.sv.mult(), fmt(heart_cost(self.sv.heart))));
+        self.refresh_prices();
+    }
+    fn setlist(&mut self) {
+        let songs = self.songs.clone();
+        let cards: String = songs.iter().enumerate().map(|(i, s)| {
+            let locked = i > self.sv.un;
+            let line = if locked { format!("Clear {} to open", songs[i - 1].title()) } else { format!("Rank {} \u{b7} {} BPM \u{b7} {}", self.sv.rank(s.id).cur, s.map.bpm.round(), mmss(s.map.dur)) };
+            format!(r#"<button class="song" data-a="song" data-i="{i}" {} aria-current="{}"><canvas data-t="{i}"></canvas><span><b class="hz num" style="color:{}">{} Hz</b><b>{}</b><span class="sd">{}</span><span class="m num">{line}</span></span></button>"#,
+                if locked { "disabled" } else { "" }, !self.ended && Rc::ptr_eq(s, &self.song), hex(PALETTES[s.pal].c), s.hz, s.title(), s.said)
+        }).collect();
+        let credits: String = songs.iter().map(|s| format!("<li>{}, {}</li>", s.name, s.by)).collect();
+        self.show(Sheet::Setlist, &format!(r#"<div class="hd"><h2>Setlist</h2>{CLOSE}</div>{cards}
+<label class="file"><h3>Play your own song</h3><p>It is read on this device and never uploaded. Its key is nudged to the nearest of the six tones, which changes the speed slightly. Turn that off under Pause.</p><input type="file" id="own" accept="audio/*"></label>
+<details><summary>About the tones</summary><p>396, 417, 528, 639, 741 and 852 Hz are the “solfeggio frequencies” of sound-healing circles. The meanings are that tradition’s, not proven medicine. In gematria’s digit sums they reduce to 9, 3, 6, 9, 3, 6. Each song’s home note, drone and bowl sit on its tone.</p></details>
+<details><summary>Music credits</summary><p>All six tracks are CC0 (public domain), retuned here with an added drone and singing bowl. From the <a href="https://github.com/SoundSafari/CC0-1.0-Music">SoundSafari CC0 music collection</a>, first released on <a href="https://freemusicarchive.org">Free Music Archive</a>.</p><ul>{credits}</ul></details>"#));
+        let q = doc().query_selector_all("#sheet canvas[data-t]").unwrap();
+        for i in 0..q.length() { thumb(&q.item(i).unwrap().unchecked_into(), &songs[i as usize]) }
+    }
+    pub fn results(&mut self, win: bool, next: Rc<Song>, news: &str) {
+        let r = self.run.as_ref().unwrap();
+        let mut by: Vec<(Shape, f64)> = vec![];
+        for (c, d) in self.sv.crew.iter().zip(r.dealt) { if let Some(c) = c { match by.iter_mut().find(|b| b.0 == c.id) { Some(b) => b.1 += d, None => by.push((c.id, d)) } } }
+        by.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let top = by.first().map_or(1.0, |b| b.1.max(1.0));
+        let bars: String = by.iter().map(|(s, v)| format!(r#"<div>{}<i style="width:{:.1}%;background:{}"></i></div>"#, s.spec().name, v / top * 100.0, hex(s.spec().col))).collect();
+        let (name, rank, earned, kills, best) = (esc(self.song.title()), r.rank, r.earned + self.bonus, r.kills, r.best);
+        let cur = self.sv.rank(self.song.id).cur;
+        let same = Rc::ptr_eq(&next, &self.song);
+        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{} {news}</p><div class="stats num"><div><b>{}</b>starlight</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div><div class="bars">{bars}</div><div class="row"><button class="btn" data-a="next">{}<small id="cd" class="num"></small></button>{}<button class="btn alt" data-a="set">Setlist</button></div>"#,
+            if win { "In perfect tune" } else { "The tone was lost" },
+            if win { format!("{name} cleared at rank {rank}.") } else { format!("{name} drops to rank {cur}. Level up and take it again.") },
+            fmt(earned),
+            if !same { format!("Next: {}", esc(next.title())) } else if win { format!("Play rank {cur}") } else { "Try again".into() },
+            if same { String::new() } else { format!(r#"<button class="btn alt" data-a="again">Same song, rank {cur}</button>"#) });
+        self.texts.remove("cd");
+        self.show(Sheet::Results, &html);
+        self.next = Some(next);
+        self.countdown = Some(8.0);
+    }
+    fn pause_sheet(&mut self) {
+        self.paused = true;
+        let _ = self.audio.el.pause();
+        let s: Settings = self.sv.set.clone();
+        let fans = fans_for(self.sv.total);
+        let sub = |t: &str| if t.is_empty() { String::new() } else { format!("<small>{t}</small>") };
+        let range = |id: &str, l: &str, v: f64, lo: i32, hi: i32, st: i32, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="range" id="s-{id}" data-s="{id}" min="{lo}" max="{hi}" step="{st}" value="{v}">"#, sub(t));
+        let check = |id: &str, l: &str, v: bool, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="checkbox" id="s-{id}" data-s="{id}" {}>"#, sub(t), if v { "checked" } else { "" });
+        let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
+            + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Calm effects", s.calm, "Less movement and flashing");
+        self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
+<h3>World tour</h3><p style="margin:4px 0 10px">Start over with your fans. You keep your open songs; starlight, levels, shapes and ranks reset. Each fan adds 4% damage.</p><div class="row"><button class="btn gold" data-a="tour" {}>{}</button></div>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape gains an orbiting point every 10 levels.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses.</li><li>Progress is saved in this browser only.</li></ul></details>
+<details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
+            if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 fans needed") } else { format!("Go on tour: +{} fans", fmt(fans)) }));
+    }
+    fn action(&mut self, b: &HtmlElement) {
+        let num = |k: &str| b.get_attribute(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        // destructive buttons ask for a second tap
+        let sure = |t: &str| { let was = b.has_attribute("data-sure"); let _ = b.set_attribute("data-sure", "1"); if !was { b.set_text_content(Some(t)) } was };
+        match b.get_attribute("data-a").unwrap_or_default().as_str() {
+            "close" => self.close(),
+            "song" => { let s = self.songs[num("data-i")].clone(); self.play(s, None) }
+            "again" => { let s = self.song.clone(); self.play(s, None) }
+            "next" => if let Some(s) = self.next.clone() { self.play(s, None) },
+            "set" => { self.countdown = None; self.setlist() }
+            "up" => if let Some(Sheet::Slot(i)) = self.sheet {
+                let n = num("data-n") as u32;
+                let Some(c) = &mut self.sv.crew[i] else { return };
+                let q = cost_n(c.lvl, n);
+                if n == 0 || q > self.sv.gold { return }
+                c.lvl += n;
+                let lvl = c.lvl;
+                self.sv.gold -= q;
+                if let Some(p) = self.ports.first_mut() { p.lvl = lvl }
+                self.level_flash(i);
+                self.bought();
+                self.hud();
+                self.save();
+            },
+            "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.hire_sheet(i, true) },
+            "hire" => if let Some(Sheet::Hire { slot, swap }) = self.sheet {
+                let id = Shape::ALL[num("data-id")];
+                if swap { if let Some(c) = &mut self.sv.crew[slot] { c.id = id } }
+                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower { id, lvl: 1 }) }
+                self.level_flash(slot);
+                self.bought();
+                self.close();
+                self.save();
+            },
+            "heart" => {
+                let q = heart_cost(self.sv.heart);
+                if self.sv.gold < q { return }
+                self.sv.gold -= q;
+                self.sv.heart += 1;
+                if let Some(r) = &mut self.run { if !r.broken { r.max_hp += 6.0; r.hp += 6.0 } }
+                self.bought();
+                self.gyro_sheet();
+                self.save();
+            }
+            "tour" => {
+                if !sure("Tap again to leave on tour") { return }
+                let s = &mut self.sv;
+                s.fans += fans_for(s.total);
+                s.tours += 1;
+                (s.gold, s.total, s.heart, s.crew) = (0.0, 0.0, 1, [None; SLOTS]);
+                s.ranks.values_mut().for_each(|r| r.cur = 1);
+                let msg = format!("On tour with {} fans behind you.", fmt(s.fans));
+                self.save();
+                self.paused = false;
+                let first = self.songs[0].clone();
+                self.play(first, Some(msg));
+            }
+            "wipe" => if sure("Tap again to erase") { self.wiped = true; Save::erase(); let _ = window().location().reload(); },
+            _ => {}
+        }
+    }
+    fn setting(&mut self, i: &HtmlInputElement) {
+        let Some(k) = i.get_attribute("data-s") else { return };
+        let v = i.value().parse::<f64>().unwrap_or(0.0);
+        let c = i.checked();
+        let s = &mut self.sv.set;
+        match k.as_str() { "music" => s.music = v, "sfx" => s.sfx = v, "sync" => s.sync = v, "shake" => s.shake = v, "chorus" => s.chorus = c, "next" => s.next = c, "tune" => s.tune = c, "calm" => s.calm = c, _ => {} }
+        self.audio.volume(self.sv.set.music, self.sv.set.sfx);
+        if let Some(r) = &mut self.run { r.auto_chorus = self.sv.set.chorus }
+        if k == "sfx" { self.blip() }
+        self.save();
+    }
+    fn press(&mut self, cx: f32, cy: f32) {
+        if self.title || self.sheet.is_some() || self.run.is_none() { return }
+        let (x, y) = ((cx - self.ox) / self.sc, (cy - self.oy) / self.sc);
+        let pad = (26.0 / self.sc).max(80.0);
+        if let Some(i) = self.lay.slots.iter().position(|s| (s.0 as f32 - x).hypot(s.1 as f32 - y) < pad) { return self.slot_sheet(i) }
+        let h = self.lay.heart;
+        if (h.0 as f32 - x).hypot(h.1 as f32 - y) < 125.0 { return self.gyro_sheet() }
+        self.beat_tap(Some((x, y)));
+    }
+    fn chorus_button(&mut self) { if let Some(r) = &mut self.run { if !r.start_chorus() && r.chorus == 0 { self.toast("Chorus fills as notes resolve and when you tap on the beat.") } } }
+    fn key(&mut self, e: &KeyboardEvent) {
+        let k = e.key();
+        if k == "Escape" && self.sheet.is_some_and(|s| s != Sheet::Results) { return self.close() }
+        if self.title { return }
+        let active = doc().active_element();
+        if self.sheet.is_some() {
+            if k == "Tab" {
+                let sheet: Element = el("sheet");
+                let q = sheet.query_selector_all("button:not(:disabled),input,summary,a").unwrap();
+                if q.length() == 0 { return }
+                let (first, last): (Element, Element) = (q.item(0).unwrap().unchecked_into(), q.item(q.length() - 1).unwrap().unchecked_into());
+                let to = if e.shift_key() && (active.as_ref() == Some(&first) || active.as_ref() == Some(&sheet)) { last } else if !e.shift_key() && active.as_ref() == Some(&last) { first } else { return };
+                e.prevent_default();
+                let _ = to.unchecked_into::<HtmlElement>().focus();
+            }
+            return;
+        }
+        if e.repeat() { return }
+        match k.as_str() {
+            " " if active.as_ref().map_or(true, |a| a.tag_name() == "BODY") => { e.prevent_default(); let h = self.lay.heart; self.beat_tap(Some((h.0 as f32, h.1 as f32 - 190.0))) }
+            "c" | "C" => self.chorus_button(),
+            "p" | "P" => self.pause_sheet(),
+            _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { self.slot_sheet(n - 1) },
+        }
+    }
+    fn start(&mut self) {
+        if !self.title { return }
+        self.audio.unlock(self.sv.set.music, self.sv.set.sfx);
+        let away = (js_sys::Date::now() - self.sv.last) / 1000.0;
+        let off = self.sv.rate * 0.2 * away.clamp(0.0, 28800.0);
+        let msg = (self.sv.last > 0.0 && away > 300.0 && off >= 1.0).then(|| { self.sv.gold += off; self.sv.total += off; format!("While you were away the shapes hummed up {} starlight.", fmt(off)) });
+        self.save();
+        let s = self.songs.iter().find(|s| s.id == self.sv.song).unwrap_or(&self.songs[0]).clone();
+        self.play(s, msg);
+    }
+}
+
+fn on<E: JsCast + 'static>(t: &EventTarget, name: &str, f: impl FnMut(E) + 'static) {
+    let mut f = f;
+    let c = Closure::<dyn FnMut(Event)>::new(move |e: Event| f(e.unchecked_into()));
+    let _ = t.add_event_listener_with_callback(name, c.as_ref().unchecked_ref());
+    c.forget();
+}
+pub fn bind() {
+    let win = window();
+    let click = |id: &str, f: fn(&mut App)| on::<Event>(&el(id), "click", move |_| { app(f); });
+    click("start", |a| a.start());
+    click("bSet", |a| a.setlist());
+    click("bMenu", |a| a.pause_sheet());
+    click("cho", |a| a.chorus_button());
+    click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });
+    click("veil", |a| if a.sheet != Some(Sheet::Results) { a.close() });
+    on::<Event>(&el("sheet"), "click", |e| {
+        let Some(b) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("[data-a]").ok().flatten()) else { return };
+        if !b.has_attribute("disabled") { app(|a| a.action(b.unchecked_ref())); }
+    });
+    on::<Event>(&el("sheet"), "input", |e| { if let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) { app(|a| a.setting(&i)); } });
+    on::<Event>(&el("sheet"), "change", |e| {
+        let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()).filter(|i| i.id() == "own") else { return };
+        if let Some(f) = i.files().and_then(|f| f.get(0)) { wasm_bindgen_futures::spawn_local(own_song(f)) }
+    });
+    on::<PointerEvent>(&el("cv"), "pointerdown", |e| { app(|a| a.press(e.client_x() as f32, e.client_y() as f32)); });
+    on::<KeyboardEvent>(&win, "keydown", |e| { app(|a| a.key(&e)); });
+    on::<Event>(&win, "resize", |_| { app(|a| a.resize()); });
+    on::<Event>(&win, "pagehide", |_| { app(|a| a.save()); });
+    on::<Event>(&doc(), "visibilitychange", |_| { app(|a| { a.save(); a.audio.resume() }); });
+
+    // with the tab in the background the song keeps playing and the rules keep running
+    let mut last = now();
+    let bg = Closure::<dyn FnMut()>::new(move || {
+        let t = now();
+        if hidden() { app(|a| { let dt = (t - last).min(2.0); a.step(dt); if let Some(r) = &mut a.run { r.events.clear() } a.chores(dt) }); }
+        last = t;
+    });
+    let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(bg.as_ref().unchecked_ref(), 400);
+    bg.forget();
+    let sv = Closure::<dyn FnMut()>::new(|| { app(|a| if !a.title { a.save() }); });
+    let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(sv.as_ref().unchecked_ref(), 10_000);
+    sv.forget();
+
+    type Loop = Rc<std::cell::RefCell<Option<Closure<dyn FnMut()>>>>;
+    let f: Loop = Default::default();
+    let g = f.clone();
+    *g.borrow_mut() = Some(Closure::new(move || { let _ = window().request_animation_frame(f.borrow().as_ref().unwrap().as_ref().unchecked_ref()); app(|a| a.frame()); }));
+    let _ = win.request_animation_frame(g.borrow().as_ref().unwrap().as_ref().unchecked_ref());
+}
+pub fn fail(e: &JsValue) {
+    console::error_1(e);
+    let b: HtmlElement = el("start");
+    b.set_hidden(true);
+    text("intro", "Gematria needs WebGL2, which this browser has turned off or does not support. Any current version of Chrome, Safari, Firefox or Edge will run it.");
+}

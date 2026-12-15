@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Gematria</title>
+<meta name="claude:search" content="Gematria is an idle tower defense game played to music. Neon sacred geometry towers fire on the beat at malformed notes. Six songs retuned to solfeggio frequencies are the stages, each as long as its song, with enemies set by the music's energy. Level up shapes, trigger a chorus, or load your own song.">
+<meta name="description" content="An idle tower defense game conducted by music. Neon sacred geometry fires on the beat at malformed notes, and every stage lasts exactly as long as its song.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0814">
+<meta property="og:title" content="Gematria"><meta property="og:description" content="An idle tower defense game conducted by music. Neon sacred geometry fires on the beat at malformed notes, and every stage lasts exactly as long as its song."><meta property="og:type" content="website">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/dela.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head><body>
+<canvas id="cv" aria-label="Stage. Tap on the beat to strike. Tap a circle to open its shape."></canvas>
+<section id="title" class="in"><h1>Gematria<span>Keep it spinning until the song’s last note.</span></h1>
+<div class="go"><button class="btn" id="start" disabled>Loading</button><p id="intro">Malformed notes crawl up the staff. Sacred shapes fire on the beat. Best with sound on.</p></div></section>
+<div id="hud" hidden>
+<div id="top"><div class="in"><div id="hp" class="num" aria-label="Gyroscope balance"><svg viewBox="0 0 24 24"><path d="M12 21C4 15 2 11 2 7.500A5.300 5.300 0 0 1 12 5a5.300 5.300 0 0 1 10 2.500C22 11 20 15 12 21z"/></svg><span id="hpv">20</span></div><div id="sn"></div><div id="gold" class="num"><svg class="star" viewBox="0 0 24 24"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg><span id="gv">0</span></div>
+<canvas id="tl" aria-hidden="true"></canvas><div id="wv"><span id="w1"></span><span id="w2" class="num"></span></div></div></div>
+<div id="bar">
+<button class="ic" id="bSet"><svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h6M19 5v11"/><circle cx="16.500" cy="17" r="2.500"/></svg>Setlist</button>
+<button id="cho"><i></i><span>Chorus</span></button>
+<button class="ic" id="bAuto" aria-label="Auto-level" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 20V6M6 11l6-6 6 6"/></svg>Auto</button>
+<button class="ic" id="bMenu"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>Pause</button></div>
+<div id="toast" role="status"></div></div>
+<div id="veil"></div><div id="sheet" role="dialog" aria-modal="true" tabindex="-1"></div>
+<div id="load" hidden><div role="status"><span id="lt">Loading</span><i id="lb"></i></div></div>
+<noscript>Gematria needs JavaScript and WebAssembly.</noscript>
+<script type="module">
+import init from './gematria.js';
+init().catch(e => { console.error(e); document.getElementById('intro').textContent = 'The game could not load. Check your connection and reload the page.'; });
+</script>
+</body></html>

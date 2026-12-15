@@ -1,0 +1,49 @@
+# Gematria
+
+An idle tower defense game conducted by music. Neon sacred geometry fires on the beat at malformed notes, and every stage lasts exactly as long as its song.
+
+Written in Rust, compiled to WebAssembly, drawn with WebGL2.
+
+## How the music runs the game
+
+- **Waves** are cut where a song's energy changes most. Bosses ride the biggest rise.
+- **Enemies** follow the loudest band: bass brings Flats, mids bring Discords, treble brings Sharps.
+- **Towers** each play their own rhythm on the song's beat grid, and hit harder when their band is strong.
+- **Your own songs** are analysed in the browser (tempo, beats, key, energy) and never uploaded.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
+| `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
+| `src/gfx.rs` | WebGL2 renderer: one instanced stream, then bloom |
+| `src/art.rs` | Sacred geometry, malformed notes, the gyroscope |
+| `src/app.rs` | Loading, timing, effects, heads-up display |
+| `src/ui.rs` | Menus and input |
+| `src/audio.rs`, `src/save.rs` | Sound and progress |
+| `assets/maps.json` | Beat maps for the six bundled songs |
+| `static/` | Page, styles, fonts, music |
+| `dist/` | The built game, committed so hosting needs no toolchain |
+
+## Build
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+./build.sh          # writes dist/; uses wasm-opt if it is installed
+cargo test          # replays every song without a browser
+npx serve dist
+```
+
+Run `./build.sh` and commit `dist/` with any change to the game.
+
+## Deploy
+
+`wrangler.jsonc` serves `dist/` as static assets. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
+
+## Credits
+
+Music: six CC0 tracks by Komiku and HoliznaCC0, from the [SoundSafari CC0 collection](https://github.com/SoundSafari/CC0-1.0-Music). Each was retuned so its home note lands on a solfeggio tone (396 to 852 Hz), with a drone and singing bowl added. The healing meanings are that tradition's, not medical claims.
+
+Fonts: Dela Gothic One and M PLUS Rounded 1c, under the SIL Open Font License (`static/fonts/`).
