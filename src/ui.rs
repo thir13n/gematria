@@ -154,6 +154,8 @@ impl App {
         let _ = el::<Element>("veil").class_list().remove_1("on");
         let _ = el::<Element>("hud").remove_attribute("inert");
         // leaving the challenge or a poster from its results goes back to the setlist's song
+        // except that someone's map, opened from the leaderboard, goes back to the leaderboard
+        if was == Sheet::Poster && self.peeking { self.peeking = false; return self.week_sheet() }
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
@@ -307,33 +309,70 @@ impl App {
         let garden: Vec<crate::weekly::Plant> = self.sv.garden.iter().take(12).cloned().collect();
         let cards: String = garden.iter().enumerate().map(|(i, g)| { let s = self.week_song(g.week); format!(r#"<button class="plot" data-a="poster" data-i="{}" aria-label="Poster of {}"><canvas id="gp{i}"></canvas><b>{}</b><small class="num">Growth {} · {}</small></button>"#, i + 1, esc(s.title()), esc(s.title()), g.gen + 1, fmt(g.best)) }).collect();
         let full = p.gen >= crate::organic::FULL;
-        self.show(Sheet::Week, &format!(r#"<div class="hd"><h2>Weekly challenge</h2>{CLOSE}</div><p><b style="color:{}">{} Hz · {}</b> by {}. {}.</p><canvas id="wkm" class="plant" role="img" aria-label="Your map for this week, growth {}"></canvas><p>Everyone gets the same song and the same fresh start. The music draws the map, and your own seed makes it yours. {}</p><div class="stats num"><div><b>{} of {}</b>growth</div><div><b>{}</b>best score</div><div><b>{}</b>seed</div></div><p><b>{}.</b> {}</p><div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="poster" data-i="0">Poster</button>{}</div>{}"#,
+        self.show(Sheet::Week, &format!(r#"<div class="hd"><h2>Weekly challenge</h2>{CLOSE}</div><p><b style="color:{}">{} Hz · {}</b> by {}. {}.</p><canvas id="wkm" class="plant" role="img" aria-label="Your map for this week, growth {}"></canvas><p>Everyone gets the same song and the same fresh start. The music draws the map, and your own seed makes it yours. {}</p><div class="stats num"><div><b>{} of {}</b>growth</div><div><b>{}</b>best score</div><div><b>{}</b>seed</div></div><p><b>{}.</b> {}</p><div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="poster" data-i="0">Poster</button>{}</div>{}{}"#,
             hex(PALETTES[s.pal].c), s.hz, esc(s.title()), s.by, time_left(), p.gen + 1,
             if full { "It is fully grown: play on for a better score." } else { "Survive the song and it grows." },
             p.gen + 1, crate::organic::FULL + 1, if p.best > 0.0 { fmt(p.best) } else { "None yet".into() }, crate::weekly::tag(p.seed), t.name(), t.what(),
             if p.tries == 0 { "Play" } else { "Play again" },
             if p.tries > 0 { r#"<button class="btn alt" data-a="reseed">New seed<small>Starts at growth 1</small></button>"# } else { "" },
+            r#"<h3>Leaderboard</h3><div id="lead"><p>Looking up this week’s scores…</p></div>"#,
             if garden.is_empty() { String::new() } else { format!(r#"<h3>Your garden</h3><div class="garden">{cards}</div>"#) }));
+        crate::board::load(p.week);
         Self::paint_soon(std::iter::once(("wkm".to_string(), p, false)).chain(garden.into_iter().enumerate().map(|(i, g)| (format!("gp{i}"), g, false))).collect());
     }
-    pub fn week_results(&mut self, win: bool, score: f64, record: bool, gen: u32) {
+    /// Fill in the board on the challenge sheet, if that is still what is open
+    pub fn show_board(&mut self, b: Option<crate::board::Board>) {
+        let Some(at) = doc().get_element_by_id("lead") else { return };
+        let Some(b) = b else { at.set_inner_html(r#"<p>The leaderboard is at <a href="https://gematria.monstrdev.com" target="_blank" rel="noopener">gematria.monstrdev.com</a>. If that is where you are, it cannot be reached right now.</p>"#); return };
+        let line = |r: &crate::board::Row, n: u32, i: usize| format!(r#"<li{}><button data-a="peek" data-i="{i}"><b class="num">{n}</b>{}<span>{}{}</span><small class="num">Growth {}</small><strong class="num">{}</strong></button></li>"#, if r.me { r#" class="me""# } else { "" }, if i < 3 { format!(r#"<canvas id="lb{i}"></canvas>"#) } else { String::new() }, crate::board::called(r.name, r.tag), if r.me { " (you)" } else { "" }, r.gen + 1, fmt(r.score));
+        let rows: String = b.rows.iter().take(20).enumerate().map(|(i, r)| line(r, i as u32 + 1, i)).collect();
+        // someone further down still sees where they stand
+        let mine = match (&b.mine, b.rank) { (Some(m), Some(n)) if n > 20 => format!(r#"<ol class="lead">{}</ol>"#, line(m, n, 99)), _ => String::new() };
+        at.set_inner_html(&format!(r#"{}<p>You play as <b>{} {}</b>. <button class="link" data-a="rename">Change name</button></p>"#,
+            if b.rows.is_empty() { "<p>No scores yet this week. Yours could be the first.</p>".into() } else { format!(r#"<p>{} {} so far. Tap anyone to see the map they grew.</p><ol class="lead">{rows}</ol>{mine}"#, fmt(b.total as f64), if b.total == 1 { "player" } else { "players" }) },
+            crate::board::FIRST[self.sv.name[0] % 24], crate::board::LAST[self.sv.name[1] % 24]));
+        Self::paint_soon(b.rows.iter().take(3).enumerate().map(|(i, r)| (format!("lb{i}"), crate::weekly::Plant { week: b.week, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() }, false)).collect());
+        self.board = Some(b);
+    }
+    /// Tell the player where the run they just finished puts them
+    pub fn ranked(&mut self, b: Option<crate::board::Board>) {
+        let Some(at) = doc().get_element_by_id("place") else { return };
+        at.set_text_content(Some(&match b.and_then(|b| Some((b.rank?, b.total))) {
+            Some((1, 1)) => "First on this week’s leaderboard.".into(),
+            Some((1, n)) => format!("You lead this week, out of {} players.", fmt(n as f64)),
+            Some((r, n)) => format!("You are number {} of {} this week.", fmt(r as f64), fmt(n as f64)),
+            None => "Your score is saved here, but the leaderboard could not be reached.".into(),
+        }));
+    }
+    /// Another player's map
+    fn peek(&mut self, i: usize) {
+        let Some((r, w)) = self.board.as_ref().and_then(|b| Some((if i == 99 { b.mine.clone()? } else { b.rows.get(i)?.clone() }, b.week))) else { return };
+        let s = self.week_song(w);
+        let p = crate::weekly::Plant { week: w, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() };
+        let who = crate::board::called(r.name, r.tag);
+        let lay = self.grow(&s, (p.seed, p.gen.min(crate::organic::FULL), crate::weekly::twist(w).bonus()));
+        let c = crate::poster::poster(&lay, &PALETTES[s.pal], &shapes_of(&p), &crate::poster::Sheet { title: s.title(), over: who.clone(), stats: vec![(fmt(r.score), "score".into()), (format!("{} of {}", r.gen + 1, crate::organic::FULL + 1), "growth".into()), (crate::weekly::tag(r.seed), "seed".into())], foot: format!("Week of {}. No two maps are alike.", week_date(w)) });
+        self.poster_sheet(c, &who, if r.me { "Your map" } else { "Their map" });
+        self.peeking = true;
+    }
+    pub fn week_results(&mut self, win: bool, score: f64, record: bool, gen: u32, sent: bool) {
         let (kills, best) = self.run.as_ref().map_or((0, 0), |r| (r.kills, r.best));
         let p = self.sv.plant.clone();
         let grew = p.gen > gen;
         let line = if grew { let (a, b) = (crate::organic::stage(gen, crate::organic::Bonus::None), crate::organic::stage(gen + 1, crate::organic::Bonus::None)); let mut v = vec![]; if b.lanes > a.lanes { v.push("another ring of staff") } if b.gates > a.gates { v.push("a new gate") } if b.circles > a.circles { v.push("more circles") } if b.gifts > a.gifts { v.push("another gift") } format!("You held the tone, and your map grew: {}.", v.join(", ")) } else if win { "You held the tone on a fully grown map.".into() } else { "The tone was lost. Your map waits as it is.".to_string() };
-        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div><div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
-            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
+        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div>{}<div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="week">Leaderboard</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
+            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, if sent { r#"<p id="place" class="place" role="status">Finding your place…</p>"# } else { "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
         self.show(Sheet::Results, &html);
         self.next = None;
         self.countdown = None;
         Self::paint_soon(vec![("wkm".into(), p, false)]);
     }
     /// Show a poster, ready to save or share
-    fn poster_sheet(&mut self, c: HtmlCanvasElement, name: &str) {
+    fn poster_sheet(&mut self, c: HtmlCanvasElement, name: &str, head: &str) {
         if self.playing && !self.paused { self.paused = true; let _ = self.audio.el.pause(); }
         let Ok(url) = c.to_data_url() else { return };
         let file = format!("gematria-{}.png", name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
-        self.show(Sheet::Poster, &format!(r#"<div class="hd"><h2>Your map</h2>{CLOSE}</div><img class="poster" id="pimg" alt="Poster of your map for {}" src="{url}"><div class="row" style="margin-top:12px"><a class="btn gold" id="psave" download="{file}" href="{url}">Save image</a><button class="btn alt" id="pshare" hidden>Share</button></div><p>You can also press and hold the picture to save it.</p>"#, esc(name)));
+        self.show(Sheet::Poster, &format!(r#"<div class="hd"><h2>{head}</h2>{CLOSE}</div><img class="poster" id="pimg" alt="Poster of the map for {}" src="{url}"><div class="row" style="margin-top:12px"><a class="btn gold" id="psave" download="{file}" href="{url}">Save image</a><button class="btn alt" id="pshare" hidden>Share</button></div><p>You can also press and hold the picture to save it.</p>"#, esc(name)));
         // sharing needs a small piece of the page's own script, where the browser allows it
         let _ = js_sys::Reflect::get(&window(), &"gemShare".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).map(|f| f.call2(&window(), &el::<Element>("pshare"), &file.into()));
     }
@@ -345,7 +384,7 @@ impl App {
         let lay = self.grow(&s, (p.seed, p.gen, crate::weekly::twist(p.week).bonus()));
         p.gen += 1;
         let c = crate::poster::poster(&lay, &PALETTES[s.pal], &shapes, &crate::poster::Sheet { title: s.title(), over: format!("Week of {}", week_date(p.week)), stats: vec![(fmt(p.best), "best score".into()), (format!("{} of {}", p.gen, crate::organic::FULL + 1), "growth".into()), (crate::weekly::tag(p.seed), "seed".into())], foot: format!("Grown from {} Hz by {}. No two maps are alike.", s.hz, s.by) });
-        self.poster_sheet(c, s.title());
+        self.poster_sheet(c, s.title(), "Your map");
     }
     /// A poster of whatever stage was just played
     fn song_poster(&mut self) {
@@ -354,7 +393,7 @@ impl App {
         let Some(r) = &self.run else { return };
         let shapes: Vec<Option<Shape>> = self.sv.crew.iter().map(|c| c.map(|c| c.id)).collect();
         let c = crate::poster::poster(&self.lay, &PALETTES[s.pal], &shapes, &crate::poster::Sheet { title: s.title(), over: if s.file.is_some() { "My song".into() } else { s.place.into() }, stats: vec![(format!("{}", r.rank), "rank".into()), (format!("{}", r.kills), "notes resolved".into()), self.plot.map_or((format!("{}", r.best), "best streak".into()), |p| (crate::weekly::tag(p.0), "seed".into()))], foot: if self.plot.is_some() { "Grown from the music and one player's seed. No two maps are alike.".into() } else { format!("{} Hz. Music by {}.", s.hz, s.by) } });
-        self.poster_sheet(c, s.title());
+        self.poster_sheet(c, s.title(), "Your map");
     }
     fn pause_sheet(&mut self) {
         self.paused = true;
@@ -467,6 +506,12 @@ impl App {
             "playweek" => { if self.title { self.leave_title(); } self.play_week() }
             "home" => self.home_song(),
             "poster" => self.week_poster(num("data-i")),
+            "peek" => self.peek(num("data-i")),
+            "rename" => {
+                self.sv.name = [(js_sys::Math::random() * 24.0) as usize % 24, (js_sys::Math::random() * 24.0) as usize % 24];
+                self.save();
+                crate::board::rename(self.sv.name, self.sv.plant.week);
+            }
             "mapposter" => self.song_poster(),
             "reseed" => if sure("Tap again to start over") {
                 let p = &mut self.sv.plant;

@@ -7,6 +7,7 @@ use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::save::{Bag, Save};
 use crate::organic::{self, Bonus};
 use crate::weekly;
+use crate::board::{self, Board};
 use crate::sim::*;
 use crate::ui::{self, el, Sheet};
 use std::cell::RefCell;
@@ -77,7 +78,9 @@ pub struct App {
     pub lay: Rc<Layout>, lays: HashMap<(usize, bool, u32), Rc<Layout>>, /// which step of its growth the stage is on
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
     pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, pub weeks: Vec<Rc<Song>>, /// what was set aside to play the challenge
-    home: Option<Bag>, /// the seed, age and twist of the map being played, if it grew from its song
+    home: Option<Bag>, /// the server's name for the challenge run under way, the board last shown, and this run's place
+    pub run_id: Option<(u32, String)>, pub board: Option<Board>, /// looking at a map from the leaderboard
+    pub peeking: bool, /// the seed, age and twist of the map being played, if it grew from its song
     pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
     sped: bool, taps: Vec<f64>, /// the next stage is the first of a new life
     pub reborn: bool, density: f32, slow: f32,
@@ -116,7 +119,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -342,6 +345,8 @@ impl App {
             self.home = Some(b);
         }
         self.sped = false;
+        self.run_id = None;
+        if s.week { board::begin(self.sv.plant.week) }
         let rank = if s.week { 1 } else { self.sv.rank(s.id).cur };
         self.step_no = maps::step(rank);
         self.plot = if s.week { Some((self.sv.plant.seed, gen, twist.bonus())) } else if s.file.is_some() { Some((organic::hash(&s.name) ^ self.sv.seed, (self.step_no * 2).min(organic::FULL), Bonus::None)) } else { None };
@@ -439,8 +444,12 @@ impl App {
             if record || p.crew.is_empty() || gen > p.shown { p.crew = shapes; p.shown = gen }
             if win { p.gen = p.gen.max(gen + 1).min(organic::FULL) }
         }
+        let sent = match self.run_id.take() {
+            Some((week, run)) if record => { let c = self.sv.plant.crew.clone(); board::finish(board::Entry { week, key: self.sv.key.clone(), run, seed, gen, score, crew: c, name: self.sv.name }); true }
+            _ => false,
+        };
         self.save();
-        self.week_results(win, score, record, gen);
+        self.week_results(win, score, record, gen, sent);
     }
     fn finish(&mut self) {
         self.ended = true;

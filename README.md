@@ -18,6 +18,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/maps.rs` | Maps per song: staff paths and circles cut from its figure, growing every 5 ranks (9 circles, then 12 up to 18, then further gates). Each map ends on a trial, and Rebirth carries ten times the damage into the next |
 | `src/organic.rs` | Maps grown from a song and a seed, for the weekly challenge and players' own files |
 | `src/weekly.rs` | The weekly challenge: calendar, songs, twists, scoring |
+| `src/board.rs`, `worker/index.ts` | The weekly leaderboard: the game's side, and the Cloudflare Worker that keeps it |
 | `src/poster.rs` | A map as a picture to save or share |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
@@ -44,7 +45,7 @@ Run `./build.sh` and commit `dist/` with any change to the game.
 
 ## Deploy
 
-`wrangler.jsonc` serves `dist/` as static assets. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
+`wrangler.jsonc` serves `dist/` as static assets and runs `worker/index.ts` for `/api/`, which keeps each week's leaderboard in a Durable Object. Cloudflare creates the storage on deploy; there is nothing to set up. Try it locally with `npx wrangler dev`. Connect the repository in Cloudflare (Workers & Pages), leave the build command empty, and use `npx wrangler deploy`.
 
 The game is also served from **gematria.monstrdev.com**. The route is in `wrangler.jsonc`; Cloudflare creates the DNS record and certificate on the first deploy, as long as monstrdev.com is a zone in the same account.
 

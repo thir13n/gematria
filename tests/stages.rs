@@ -252,3 +252,20 @@ fn a_song_and_a_seed_grow_one_map_that_keeps_its_shape() {
     // Monday 14 December 2026, and the Sunday before
     assert_eq!(weekly::week_of(1_797_206_400_000.0), weekly::week_of(1_797_206_399_999.0) + 1);
 }
+#[test]
+fn the_leaderboard_server_agrees_with_the_game() {
+    use gematria::weekly;
+    let ts = include_str!("../worker/index.ts");
+    let songs: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/weekly.json")).unwrap();
+    let list = ts.split("const SONGS = ").nth(1).unwrap().split(';').next().unwrap();
+    let list: Vec<(u32, f64)> = serde_json::from_str(list).unwrap();
+    assert_eq!(list.len(), weekly::SONGS.len());
+    for ((id, ..), (secs, most)) in weekly::SONGS.iter().zip(list) {
+        let m = &songs[*id];
+        assert_eq!(secs, m.dur.floor() as u32, "{id}: length");
+        // every note resolved at the very end, a perfect tap on every beat, and full balance
+        let notes: f64 = plan(m, 0, false).spawns.iter().map(|s| (s.1.spec().cost + if s.1 == FoeKind::Discord { 2.0 } else { 0.0 }) * 10.0 * 1.12f64.powf(10.0)).sum();
+        let top = notes + 8.0 * m.e.len() as f64 + weekly::balance_bonus(0, 1.0);
+        assert!(most >= top && most < top * 1.12, "{id}: the server allows {most}, the game could reach {top:.0}");
+    }
+}

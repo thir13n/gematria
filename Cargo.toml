@@ -23,7 +23,7 @@ features = [
   "CanvasGradient","CanvasRenderingContext2d","HtmlCollection","CssStyleDeclaration","Document","DomRect","DomTokenList","Element","Event","EventTarget","File","FileList","FontFaceSet",
   "GainNode","HtmlAudioElement","HtmlCanvasElement","HtmlElement","HtmlInputElement","HtmlMediaElement","KeyboardEvent","Location","MediaElementAudioSourceNode",
   "MediaQueryList","Node","NodeList","OfflineAudioContext","OscillatorNode","OscillatorType","AudioScheduledSourceNode","AudioBuffer","Performance","PointerEvent","MouseEvent","WheelEvent",
-  "ReadableStream","ReadableStreamDefaultReader","Response","Storage","TextMetrics","Url","VisibilityState","WebGl2RenderingContext","WebGlBuffer","WebGlFramebuffer",
+  "ReadableStream","ReadableStreamDefaultReader","Response","RequestInit","Storage","TextMetrics","Url","VisibilityState","WebGl2RenderingContext","WebGlBuffer","WebGlFramebuffer",
   "WebGlProgram","WebGlShader","WebGlTexture","WebGlUniformLocation","WebGlVertexArrayObject","Window","console",
 ]
 

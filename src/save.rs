@@ -20,10 +20,11 @@ impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: t
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub fans: f64, pub tours: u32, /// maps climbed by Rebirth: every song starts on this one
     pub maps: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings, /// this player's own seed, the week's map, and maps from weeks gone by
-    pub seed: u32, pub plant: Plant, pub garden: Vec<Plant> }
+    pub seed: u32, pub plant: Plant, pub garden: Vec<Plant>, /// this browser's secret for the leaderboard, and the name it goes by there
+    pub key: String, pub name: [usize; 2] }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3] }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![] } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], key: String::new(), name: [usize::MAX; 2] } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -41,6 +42,7 @@ impl Save {
         for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1); if c.tal.iter().any(|t| *t > 3) || c.tal.iter().map(|t| *t as u32).sum::<u32>() > c.points() { c.tal = [0; 3] } }
         s.gyro = s.gyro.map(|g| g.min(3));
         while s.seed == 0 { s.seed = (js_sys::Math::random() * u32::MAX as f64) as u32 }
+        if s.name.iter().any(|n| *n > 23) { s.name = [s.seed as usize % 24, (s.seed / 24) as usize % 24] }
         s.season();
         s
     }
