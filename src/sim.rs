@@ -30,20 +30,28 @@ pub enum Shape {
     #[serde(alias = "hotaru")] Sri,
     #[serde(alias = "suzu")] Flower,
     #[serde(alias = "kuro")] Metatron,
+    Torus,
+    Dodeca,
+    Tree,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Attack { Splash, Shot, Pierce, Chain, Nova, Tap }
+pub enum Attack { Splash, Shot, Pierce, Chain, Nova, /// drags everything in range back down the staff
+    Pull, /// one heavy shot at the toughest note in range
+    Heavy, Tap }
 pub struct ShapeSpec { pub name: &'static str, pub sub: &'static str, pub band: usize, pub range: f64, pub dmg: f64, pub attack: Attack, pub col: u32, pub rhythm: &'static str, pub what: &'static str }
 impl Shape {
-    pub const ALL: [Shape; 6] = [Shape::Merkaba, Shape::Spiral, Shape::Vesica, Shape::Sri, Shape::Flower, Shape::Metatron];
+    pub const ALL: [Shape; 9] = [Shape::Merkaba, Shape::Spiral, Shape::Vesica, Shape::Sri, Shape::Flower, Shape::Metatron, Shape::Torus, Shape::Dodeca, Shape::Tree];
     pub fn spec(self) -> &'static ShapeSpec {
-        const S: [ShapeSpec; 6] = [
+        const S: [ShapeSpec; 9] = [
             ShapeSpec { name: "Merkaba", sub: "Two spinning tetrahedra", band: 0, range: 250.0, dmg: 8.6, attack: Attack::Splash, col: 0xffb52e, rhythm: "Every beat", what: "Splash around the target" },
             ShapeSpec { name: "Golden Spiral", sub: "Seeds at the golden angle", band: 1, range: 290.0, dmg: 6.2, attack: Attack::Shot, col: 0xf6ff5c, rhythm: "Every half beat", what: "Fast single shots" },
             ShapeSpec { name: "Vesica Piscis", sub: "Two circles, one eye", band: 1, range: 370.0, dmg: 18.0, attack: Attack::Pierce, col: 0x4fb4ff, rhythm: "Every 2 beats", what: "Beam that pierces the whole line" },
             ShapeSpec { name: "Sri Yantra", sub: "Nine interlocking triangles", band: 2, range: 300.0, dmg: 8.0, attack: Attack::Chain, col: 0x4dffb0, rhythm: "Off-beats", what: "Leaps between 4 notes" },
             ShapeSpec { name: "Flower of Life", sub: "Nineteen circles in bloom", band: 2, range: 275.0, dmg: 18.0, attack: Attack::Nova, col: 0xffffff, rhythm: "First beat of the bar", what: "Hits everything near and slows it" },
             ShapeSpec { name: "Metatron\u{2019}s Cube", sub: "Thirteen circles, every line", band: 0, range: 260.0, dmg: 4.1, attack: Attack::Shot, col: 0xb58cff, rhythm: "Faster as the song gets louder", what: "Rapid shots, best at the peaks" },
+            ShapeSpec { name: "Torus", sub: "A ring that breathes itself in", band: 0, range: 265.0, dmg: 13.0, attack: Attack::Pull, col: 0x35e8ff, rhythm: "Third beat of the bar", what: "Hits everything near and drags it back" },
+            ShapeSpec { name: "Dodecahedron", sub: "Twelve pentagons, the fifth solid", band: 2, range: 350.0, dmg: 30.0, attack: Attack::Heavy, col: 0xff9e7a, rhythm: "Beats 2 and 4", what: "Heavy blow to the toughest note in range" },
+            ShapeSpec { name: "Tree of Life", sub: "Ten spheres, twenty-two paths", band: 1, range: 345.0, dmg: 9.0, attack: Attack::Shot, col: 0xb9ff6a, rhythm: "Every 2 beats", what: "Strengthens the shapes around it" },
         ];
         &S[self as usize]
     }
@@ -55,12 +63,23 @@ impl Shape {
             Shape::Vesica => s % 8 == 0,
             Shape::Sri => s % 4 == 2,
             Shape::Flower => s % 16 == 0,
+            Shape::Torus => s % 16 == 8,
+            Shape::Dodeca => s % 8 == 4,
+            Shape::Tree => s % 8 == 2,
             Shape::Metatron => e > 0.62 || if e > 0.3 { s % 2 == 0 } else { s % 4 == 0 },
         }
     }
 }
 
 pub const SLOTS: usize = 9;
+/// How much a Tree of Life at this level adds to each neighbour's damage
+pub fn aura(l: u32) -> f64 { (0.24 + 0.01 * l as f64).min(0.75) }
+/// The total lent to one circle by the trees around it
+pub fn blessing(crew: &Crew, lay: &Layout, slot: usize) -> f64 {
+    let (x, y) = lay.slots[slot];
+    let reach = Shape::Tree.spec().range;
+    crew.iter().enumerate().filter_map(|(j, c)| { let c = (*c)?; (j != slot && c.id == Shape::Tree && (lay.slots[j].0 - x).hypot(lay.slots[j].1 - y) < reach).then(|| aura(c.lvl)) }).sum()
+}
 const HOP: f64 = 0.11;
 pub fn lvl_dmg(l: u32) -> f64 { (1.0 + 0.22 * (l as f64 - 1.0)) * 1.6f64.powi((l / 10) as i32) }
 pub fn lvl_cost(l: u32) -> f64 { (9.0 * 1.17f64.powi(l as i32 - 1)).ceil() }
@@ -330,14 +349,20 @@ impl Run {
             let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < k.range * k.range }).collect();
             if near.is_empty() { continue }
             near.sort_by(|&a, &b| self.foes[b].d.total_cmp(&self.foes[a].d));
-            let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 };
+            let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 };
             let now = self.t;
             let mut new = vec![];
             let mut hit = |f: &Foe, m: f64, delay: f64| new.push(Hit { t: now + delay, foe: f.id, d: d * m, band: k.band as i32, slot: Some(i), attack: k.attack });
-            let target = self.foes[near[0]].clone();
+            let pick = if k.attack == Attack::Heavy { *near.iter().max_by(|&&a, &&b| self.foes[a].hp.total_cmp(&self.foes[b].hp)).unwrap() } else { near[0] };
+            let target = self.foes[pick].clone();
             let mut to = vec![(target.id, target.x, target.y)];
             match k.attack {
-                Attack::Shot | Attack::Tap => hit(&target, 1.0, HOP),
+                Attack::Shot | Attack::Heavy | Attack::Tap => hit(&target, 1.0, HOP),
+                Attack::Pull => {
+                    for &j in &near { let f = &self.foes[j]; hit(f, 1.0, 0.05 + (f.x - sx).hypot(f.y - sy) / 1600.0) }
+                    // heavy notes are harder to move
+                    for &j in &near { let f = &mut self.foes[j]; f.d = (f.d - 0.05 / (f.kind.spec().cost + 1.0).sqrt()).max(0.006) }
+                }
                 Attack::Splash => for f in &self.foes { if !f.dead && (f.x - target.x).powi(2) + (f.y - target.y).powi(2) < 105.0 * 105.0 { hit(f, if f.id == target.id { 1.0 } else { 0.65 }, HOP) } },
                 Attack::Pierce => {
                     let a = (target.y - sy).atan2(target.x - sx);

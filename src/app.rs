@@ -21,20 +21,24 @@ pub const BAND_COL: [u32; 3] = [0xff6a5c, 0xffd23e, 0x6ff0ff];
 pub fn songs() -> Vec<Rc<Song>> {
     let maps: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
     type Row = (&'static str, u32, &'static str, Option<&'static str>, &'static str, &'static str, &'static str, f64, f64);
-    const ROWS: [Row; 6] = [
+    const ROWS: [Row; 9] = [
         ("dreaming", 396, "Dreaming of you", None, "Komiku", "Seed of Life", "Said to release fear and guilt", 1.15, 0.8),
         ("sunflower", 417, "Champ de tournesol", None, "Komiku", "Golden Spiral", "Said to undo what is stuck", 1.9, 1.5),
         ("decisive", 528, "Decisive battle with the childhood friend", Some("Decisive battle"), "Komiku", "Flower of Life", "The \u{201c}miracle\u{201d} or \u{201c}love\u{201d} tone", 3.0, 2.2),
         ("frozen", 639, "Frozen Jungle", None, "Komiku", "Torus", "Said to mend relationships", 4.6, 3.1),
         ("cyber", 741, "Cyber Anxiety", None, "HoliznaCC0", "Sri Yantra", "Said to wake intuition", 6.6, 4.2),
         ("techno", 852, "Action Techno", None, "Komiku", "Metatron\u{2019}s Cube", "Said to restore inner order", 9.5, 5.6),
+        ("space", 963, "Space!", None, "HoliznaCC0", "Tree of Life", "Said to reach the divine", 13.0, 7.2),
+        ("gear", 174, "Cyber-Gear", None, "Koi-discovery", "Enneagram", "Said to dull pain", 17.5, 9.2),
+        ("scope", 285, "Electroscope", None, "Koi-discovery", "64 Tetrahedra", "Said to restore the body", 23.0, 11.5),
     ];
-    ROWS.iter().enumerate().map(|(i, r)| Rc::new(Song { id: r.0, hz: r.1, name: r.2.into(), short: r.3, by: r.4, place: r.5, said: r.6, base: r.7, pay: r.8, map: Rc::new(maps[r.0].clone()), pal: i, rate: 1.0, file: None })).collect()
+    ROWS.iter().enumerate().map(|(i, r)| Rc::new(Song { id: r.0, hz: r.1, name: r.2.into(), short: r.3, by: r.4, place: r.5, said: r.6, base: r.7, pay: r.8, map: Rc::new(maps[r.0].clone()), pal: [0, 1, 2, 3, 4, 5, 9, 7, 8][i], rate: 1.0, file: None })).collect()
 }
 
 enum FxKind {
     Ring { x: f32, y: f32, r: f32, c: Col },
     Bloom { x: f32, y: f32, r: f32 },
+    Vortex { x: f32, y: f32, r: f32 },
     Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, big: bool },
     Beam { x: f32, y: f32, a: f32, l: f32, c: Col },
     Chain { x: f32, y: f32, to: Vec<(u32, f32, f32)>, c: Col },
@@ -53,7 +57,7 @@ pub struct App {
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
     pub lay: Rc<Layout>, tall: Rc<Layout>, wide: Rc<Layout>, pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32,
-    t: f64, last: f64, frames: u32, last_buy: i64, pub pal: usize, bars: Vec<(f32, usize)>,
+    t: f64, last: f64, frames: u32, last_buy: i64, resync: f64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
@@ -87,11 +91,12 @@ pub fn boot() -> Result<(), JsValue> {
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
         cache: HashMap::new(), wiped: false, lay: tall.clone(), tall, wide, sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
-        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, t: 0.0, last: now(), frames: 0, last_buy: -1, pal: 0, bars: vec![],
+        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, t: 0.0, last: now(), frames: 0, last_buy: -1, resync: 0.0, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
     ui::pressed("bAuto", a.sv.set.auto);
+    ui::speed(a.sv.set.speed);
     let start: HtmlElement = el("start");
     start.set_text_content(Some(if a.sv.hired() > 0 { "Resume the tone" } else { "Spin it up" }));
     start.remove_attribute("disabled")?;
@@ -136,7 +141,7 @@ async fn start(tk: u32, s: Rc<Song>, after: Option<String>) {
         let u = Url::create_object_url_with_blob(&b).ok()?;
         a.audio.el.set_src(&u);
         a.url = Some(u);
-        a.audio.rate(s.rate);
+        a.audio.rate(s.rate, a.sv.set.speed as f64);
         a.audio.el.play().ok()
     }).flatten();
     let ok = match p { Some(p) => JsFuture::from(p).await.is_ok(), None => false };
@@ -156,7 +161,7 @@ pub async fn own_song(f: File) {
         let mut map = an.finish();
         Ok(app(|a| {
             if a.token != tk { return None }
-            let k = &a.songs[a.sv.un.min(5)];
+            let k = &a.songs[a.sv.un.min(a.songs.len() - 1)];
             let (mut hz, mut rate, mut pal, mut place) = (0, 1.0, 6, "Vesica Piscis");
             if a.sv.set.tune {
                 let home = 440.0 * 2f64.powf((map.key as f64 - 9.0) / 12.0);
@@ -251,16 +256,29 @@ impl App {
         if let Some(t) = after { self.toast(&t) } else if silent { self.toast("The audio could not start, so this stage runs in silence.") }
         self.hint_at = (self.sv.hired() == 0).then(|| now() + 1.2);
     }
-    pub fn sim_time(&self) -> f64 { (self.est - self.sv.set.sync / 1000.0).max(0.0) }
+    pub fn sim_time(&self) -> f64 { (self.est - self.sv.set.sync / 1000.0 * self.speed()).max(0.0) }
+    pub fn speed(&self) -> f64 { self.sv.set.speed as f64 }
+    /// 1, 2, 4, 8 and round again
+    pub fn next_speed(&mut self) {
+        self.sv.set.speed = if self.sv.set.speed >= 8 { 1 } else { self.sv.set.speed * 2 };
+        self.audio.rate(self.song.rate, self.speed());
+        self.resync = now();
+        ui::speed(self.sv.set.speed);
+        self.save();
+    }
     /// Follow the audio clock smoothly: it only ticks a few times a second on some browsers
     pub fn step(&mut self, dt: f64) {
         if !self.playing || self.paused { return }
-        self.est += dt;
+        let speed = self.speed();
+        self.est += dt * speed;
         let dur = self.song.map.dur;
         if !self.silent {
             let c = self.audio.el.current_time() / self.song.rate;
             let d = c - self.est;
-            self.est = if d.abs() > 0.12 { c } else { self.est + d * 0.06 };
+            if speed == 1.0 { self.est = if d.abs() > 0.12 { c } else { self.est + d * 0.06 } }
+            // fast-forward: the game sets the pace, and a browser that cannot play this fast is moved along
+            else if d.abs() < 0.25 * speed { self.est += d * 0.04 }
+            else if now() - self.resync > 1.0 && self.est < dur - 1.0 { self.resync = now(); self.audio.el.set_current_time(self.est * self.song.rate) }
         }
         let t = self.sim_time().min(dur);
         let Some(run) = &mut self.run else { return };
@@ -271,7 +289,7 @@ impl App {
         self.sv.total += g;
         let step = run.step;
         if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } }
-        if if self.silent { self.est >= dur } else { self.audio.el.ended() || self.est >= dur + 0.3 } { self.finish() }
+        if if self.silent { self.est >= dur } else { (speed == 1.0 && self.audio.el.ended()) || self.est >= dur + 0.3 } { self.finish() }
     }
     fn finish(&mut self) {
         self.ended = true;
@@ -284,7 +302,7 @@ impl App {
         if win {
             r.best = r.best.max(rank);
             r.cur = rank + 1;
-            if at == Some(self.sv.un) && self.sv.un < 5 { self.sv.un += 1; news = format!("New stage open: {}", self.songs[self.sv.un].title()) }
+            if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; news = format!("New stage open: {}", self.songs[self.sv.un].title()) }
             self.bonus = (earned * 0.25).round();
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
@@ -302,7 +320,7 @@ impl App {
         if self.hint_at.is_some_and(|h| t > h) { self.hint_at = None; self.toast("Tap a circle to draw your first shape, free.") }
         if let Some(c) = self.countdown {
             if !matches!(self.sheet, Some(Sheet::Results)) || !self.sv.set.next { self.countdown = None; self.put("cd", String::new()); return }
-            let c = c - dt;
+            let c = c - dt * (self.sv.set.speed as f64).sqrt();
             self.countdown = Some(c);
             self.put("cd", format!("in {}", c.max(0.0).ceil()));
             if c <= 0.0 { self.countdown = None; if let Some(n) = self.next.clone() { self.play(n, None) } }
@@ -336,10 +354,11 @@ impl App {
                     self.cue(Cue::Shot(shape), step);
                     let c = rgb(k.col);
                     let (k, d) = match k.attack {
+                        Attack::Pull => (FxKind::Vortex { x, y, r: k.range as f32 }, 0.6),
                         Attack::Nova => (FxKind::Bloom { x, y, r: k.range as f32 }, 0.55),
                         Attack::Pierce => (FxKind::Beam { x, y, a, l: k.range as f32 * 1.45, c }, 0.28),
                         Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.34),
-                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, big: k.attack == Attack::Splash }, 0.12),
+                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, big: matches!(k.attack, Attack::Splash | Attack::Heavy) }, 0.12),
                     };
                     self.fx.push(Fx { k, t: 0.0, d });
                 }
@@ -429,10 +448,15 @@ impl App {
         let calm = self.sv.set.calm;
         let Some(run) = &self.run else { return };
         let (e, pos, broken, chorus) = (run.energy() as f32, run.pos.max(0.0) as f32, run.broken, run.chorus > 0);
-        let (hp, bands) = ((run.hp / run.max_hp) as f32, [0, 1, 2].map(|b| run.band(b) as f32));
+        let (hp, mut bands) = ((run.hp / run.max_hp) as f32, [0, 1, 2].map(|b| run.band(b) as f32));
+        let mut e = e;
+        // reduced motion: brightness drifts with the music instead of jumping on every beat
+        let k = 1.0 - (-dt * 1.5).exp();
+        for (s, v) in self.soft.iter_mut().zip([e, bands[0], bands[1], bands[2]]) { *s += (v - *s) * k }
+        if calm { e = self.soft[0]; bands = [self.soft[1], self.soft[2], self.soft[3]] }
         let ph = pos - pos.floor();
-        let pulse = (-ph * 4.0).exp();
-        let beat = if calm { pulse * 0.4 } else { pulse };
+        let pulse = if calm { 0.0 } else { (-ph * 4.0).exp() };
+        let beat = pulse;
         let lay = self.lay.clone();
         let (w, h) = (self.gfx.w, self.gfx.h);
         self.art.mandala(&mut self.gfx, pal, w, h, self.oy + lay.h as f32 * self.sc * 0.45, if calm { 0.0 } else { t }, if calm { 0.5 } else { pos / 32.0 }, 0.34 + 0.26 * e, if calm { 0.0 } else { pulse * e });
@@ -455,7 +479,7 @@ impl App {
             for i in 0..p.len() { let q = pt(i, 0.0); base.ln(q.0, q.1); }
             g.stroke(&base, 108.0, Col { a: 1.0, ..mix(rgb(pal.g), pc, 0.3 + 0.25 * pulse * e) }, 0.0);
             g.stroke(&base, 101.0, rgb(0x06040d), 0.0);
-            let swing = (-ph * 3.4).exp();
+            let swing = if calm { 0.3 } else { (-ph * 3.4).exp() };
             for l in 0..5 {
                 let f = l as f32;
                 let b = match l { 0 | 1 => bands[0], 2 => bands[1], 3 => (bands[1] + bands[2]) / 2.0, _ => bands[2] };
@@ -463,14 +487,20 @@ impl App {
                 let (fq, o) = (0.16 + 0.13 * f, (f - 2.0) * 18.0);
                 let mut s = Path::new();
                 s.mv(far.0, far.1 + o);
-                for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4)).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(i, v); s.ln(x, y); }
+                for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4) * if calm { 0.25 } else { 1.0 }).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(i, v); s.ln(x, y); }
                 g.stroke(&s, 3.4 + 1.8 * b * swing, if l % 2 == 1 { pd } else { pc }.a(if broken { 0.3 } else { 0.5 + 0.5 * b }), 0.6);
             }
             // a bar line of light runs down the staff with the beat
-            if !broken { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(i, -36.0), pt(i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
+            if !broken && !calm { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(i, -36.0), pt(i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
         }
         if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, k.range as f32, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, k.range as f32, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
 
+        // a Tree of Life is joined to every shape it strengthens
+        for (i, c) in self.sv.crew.iter().enumerate() {
+            if !c.is_some_and(|c| c.id == Shape::Tree) { continue }
+            let (x, y) = lay.slots[i];
+            for (j, o) in self.sv.crew.iter().enumerate() { let (a, b) = lay.slots[j]; if j != i && o.is_some() && (a - x).hypot(b - y) < Shape::Tree.spec().range { let g = &mut self.gfx; let c = rgb(Shape::Tree.spec().col); g.seg(x as f32, y as f32, a as f32, b as f32, 3.0, c.a(0.35 + 0.3 * beat), 0.3); if !calm { let u = (pos / 2.0).fract(); g.disc((x + (a - x) * u as f64) as f32, (y + (b - y) * u as f64) as f32, 6.0, Col::WHITE.a(0.8 * (u * PI).sin())) } } }
+        }
         // towers
         let afford = self.sv.gold >= hire_cost(self.sv.hired());
         for i in 0..SLOTS {
@@ -485,7 +515,7 @@ impl App {
             g.push();
             g.translate(x, y);
             if let Some(c) = self.sv.crew[i] {
-                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.4 } else { 1.0 }, spin: f.spin, aim: f.aim, lvl: c.lvl, pulse: beat });
+                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat });
                 let v = format!("Lv {}", c.lvl);
                 let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
                 g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(c.id.spec().col), 0.0);
@@ -533,8 +563,9 @@ impl App {
         // shots and bursts
         let find = |id: u32, x: f32, y: f32| run.foes.iter().find(|f| f.id == id).map_or((x, y), |f| (f.x as f32, f.y as f32));
         let mut more = vec![];
+        let quick = (self.sv.set.speed as f32).sqrt();
         for f in &mut self.fx {
-            f.t += dt;
+            f.t += dt * quick;
             let u = (f.t / f.d).min(1.0);
             let q = 1.0 - (1.0 - u).powi(3);
             let mut p = Path::new();
@@ -544,6 +575,11 @@ impl App {
                     for i in 0..6 { let a = i as f32 / 6.0 * TAU + u * 0.5; p.circ(*x + a.cos() * *r * q * 0.5, *y + a.sin() * *r * q * 0.5, *r * q * 0.5); }
                     p.circ(*x, *y, *r * q);
                     g.stroke(&p, 3.4, rgb(0x9fe8ff).a((1.0 - u) * 0.9), 0.5);
+                }
+                FxKind::Vortex { x, y, r } => {
+                    // arms that wind inward
+                    for i in 0..7 { for j in 0..=12 { let v = j as f32 / 12.0; let a = i as f32 / 7.0 * TAU + v * 1.5 + u * 2.2; let d = *r * (1.0 - u * 0.85) * (0.35 + 0.65 * v); let (px, py) = (*x + a.cos() * d, *y + a.sin() * d); if j == 0 { p.mv(px, py) } else { p.ln(px, py) }; } }
+                    g.stroke(&p, 4.0, rgb(0x35e8ff).a((1.0 - u) * 0.9), 0.5);
                 }
                 FxKind::Shot { x, y, foe, tx, ty, shape, big } => {
                     (*tx, *ty) = find(*foe, *tx, *ty);
@@ -587,7 +623,7 @@ impl App {
         let pal = self.palette();
         let calm = self.sv.set.calm;
         let Some(c) = &mut self.cut else { return };
-        c.t += dt;
+        c.t += dt * (self.sv.set.speed as f32).sqrt();
         if c.t >= c.d { self.cut = None; return }
         let g = &mut self.gfx;
         let (w, h) = (g.w, g.h);

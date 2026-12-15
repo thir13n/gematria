@@ -22,7 +22,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
-| `assets/maps.json` | Beat maps for the six bundled songs |
+| `assets/maps.json` | Beat maps for the nine bundled songs |
 | `static/` | Page, styles, fonts, music |
 | `dist/` | The built game, committed so hosting needs no toolchain |
 
@@ -44,6 +44,6 @@ Run `./build.sh` and commit `dist/` with any change to the game.
 
 ## Credits
 
-Music: six CC0 tracks by Komiku and HoliznaCC0, from the [SoundSafari CC0 collection](https://github.com/SoundSafari/CC0-1.0-Music). Each was retuned so its home note lands on a solfeggio tone (396 to 852 Hz), with a drone and singing bowl added. The healing meanings are that tradition's, not medical claims.
+Music: nine CC0 tracks by Komiku, HoliznaCC0 and Koi-discovery, from the [SoundSafari CC0 collection](https://github.com/SoundSafari/CC0-1.0-Music). Each was retuned so its home note lands on a solfeggio tone (174 to 963 Hz), with a drone and singing bowl added. The healing meanings are that tradition's, not medical claims.
 
 Fonts: Dela Gothic One and M PLUS Rounded 1c, under the SIL Open Font License (`static/fonts/`).

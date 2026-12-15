@@ -12,10 +12,10 @@ const COLD: Col = rgb(0x7fd6ff);
 pub const GOLD: Col = rgb(0xffcf5c);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Fig { Seed, Spiral, Flower, Torus, Sri, Metatron, Vesica }
+pub enum Fig { Seed, Spiral, Flower, Torus, Sri, Metatron, Vesica, Ennea, Lattice, Tree }
 /// One look per solfeggio tone: line colour, second colour, ground, ground glow
 pub struct Palette { pub c: u32, pub d: u32, pub g: u32, pub h: u32, pub fig: Fig, pub dim: f32 }
-pub const PALETTES: [Palette; 7] = [
+pub const PALETTES: [Palette; 10] = [
     Palette { c: 0xff5d73, d: 0xffb27a, g: 0x12040b, h: 0x4a0f24, fig: Fig::Seed, dim: 1.0 },
     Palette { c: 0xff9d3c, d: 0xffe066, g: 0x120802, h: 0x4d2406, fig: Fig::Spiral, dim: 0.9 },
     Palette { c: 0x8dff6a, d: 0xf4ff8a, g: 0x041006, h: 0x12401c, fig: Fig::Flower, dim: 0.8 },
@@ -23,7 +23,14 @@ pub const PALETTES: [Palette; 7] = [
     Palette { c: 0x5aa2ff, d: 0x9ff0ff, g: 0x030918, h: 0x0d2a66, fig: Fig::Sri, dim: 0.95 },
     Palette { c: 0xc07bff, d: 0xff8ae2, g: 0x0b0416, h: 0x371063, fig: Fig::Metatron, dim: 0.7 },
     Palette { c: 0xffe9b0, d: 0x9fd8ff, g: 0x07070d, h: 0x262a48, fig: Fig::Vesica, dim: 1.0 },
+    Palette { c: 0xe8b04a, d: 0xff8660, g: 0x0e0903, h: 0x40290a, fig: Fig::Ennea, dim: 1.0 },
+    Palette { c: 0x7cf7ff, d: 0xe9a6ff, g: 0x060c18, h: 0x1c2a52, fig: Fig::Lattice, dim: 0.7 },
+    Palette { c: 0xeef0ff, d: 0xffd76a, g: 0x0a0a16, h: 0x34305c, fig: Fig::Tree, dim: 0.95 },
 ];
+
+/// The ten spheres, crown to kingdom, and the twenty-two paths between them
+pub const SPHERES: [(f32, f32); 10] = [(0.0, -0.84), (0.4, -0.6), (-0.4, -0.6), (0.4, -0.14), (-0.4, -0.14), (0.0, 0.08), (0.4, 0.34), (-0.4, 0.34), (0.0, 0.54), (0.0, 0.85)];
+const PATHS: [(usize, usize); 22] = [(0, 1), (0, 2), (0, 5), (1, 2), (1, 5), (1, 3), (2, 5), (2, 4), (3, 4), (3, 5), (3, 6), (4, 5), (4, 7), (5, 6), (5, 7), (5, 8), (6, 7), (6, 8), (6, 9), (7, 8), (7, 9), (8, 9)];
 
 fn hexes(n: i32) -> Vec<(f32, f32)> {
     let mut o = vec![];
@@ -50,6 +57,26 @@ pub fn build(f: Fig) -> Path {
             let mut q = vec![(0.0, 0.0)];
             for r in [0.415, 0.83] { for i in 0..6 { let (s, c) = (i as f32 / 6.0 * TAU + PI / 6.0).sin_cos(); q.push((c * r, s * r)) } }
             for i in 0..13 { p.circ(q[i].0, q[i].1, 0.17); for j in 0..i { p.mv(q[i].0, q[i].1).ln(q[j].0, q[j].1); } }
+        }
+        Fig::Ennea => {
+            // a nine-pointed star for each way of stepping round nine points
+            p.circ(0.0, 0.0, 1.0).circ(0.0, 0.0, 0.94);
+            let at = |i: usize| { let (s, c) = (i as f32 / 9.0 * TAU - FRAC_PI_2).sin_cos(); (c * 0.94, s * 0.94) };
+            for k in [2, 3, 4] { for i in 0..9 { let (a, b) = (at(i), at(i + k)); p.mv(a.0, a.1).ln(b.0, b.1); } }
+            for i in 0..9 { let a = at(i); p.circ(a.0, a.1, 0.045); }
+            p.circ(0.0, 0.0, 0.163);
+        }
+        Fig::Lattice => {
+            // the 64-tetrahedron grid, seen face on
+            p.circ(0.0, 0.0, 1.0);
+            let h = 3f32.sqrt() / 2.0;
+            for (dir, off) in [(0.0f32, 0.0f32), (PI / 3.0, 0.0), (-PI / 3.0, 0.0)] { for i in -4..=4 { let y = i as f32 * 0.24 * h + off; let half = 0.96 - (i as f32).abs() * 0.12; let (s, c) = dir.sin_cos(); p.mv(-half * c - y * s, -half * s + y * c).ln(half * c - y * s, half * s + y * c); } }
+            for (a, b) in hexes(2) { p.circ(a * 0.24, b * 0.24, 0.139); }
+        }
+        Fig::Tree => {
+            p.circ(0.0, 0.0, 1.0);
+            for (i, (x, y)) in SPHERES.iter().enumerate() { p.circ(*x, *y, if i == 5 { 0.125 } else { 0.1 }); }
+            for (i, j) in PATHS { let (a, b) = (SPHERES[i], SPHERES[j]); let l = (b.0 - a.0).hypot(b.1 - a.1); let (u, v) = ((b.0 - a.0) / l, (b.1 - a.1) / l); let (q, w) = (if i == 5 { 0.125 } else { 0.1 }, if j == 5 { 0.125 } else { 0.1 }); p.mv(a.0 + u * q, a.1 + v * q).ln(b.0 - u * w, b.1 - v * w); }
         }
         Fig::Sri => {
             p.circ(0.0, 0.0, 1.0).circ(0.0, 0.0, 0.8).circ(0.0, 0.0, 0.025);
@@ -78,9 +105,9 @@ pub struct GyroLook { pub a: f32, pub c: Col, pub d: Col, pub hit: f32, pub puls
     pub life: f32, pub letters: bool, pub bold: f32 }
 
 /// Figures are built once and replayed
-pub struct Art { figs: [Rc<Path>; 7] }
+pub struct Art { figs: [Rc<Path>; 10] }
 impl Art {
-    pub fn new() -> Self { Self { figs: [Fig::Seed, Fig::Spiral, Fig::Flower, Fig::Torus, Fig::Sri, Fig::Metatron, Fig::Vesica].map(|f| Rc::new(build(f))) } }
+    pub fn new() -> Self { Self { figs: [Fig::Seed, Fig::Spiral, Fig::Flower, Fig::Torus, Fig::Sri, Fig::Metatron, Fig::Vesica, Fig::Ennea, Fig::Lattice, Fig::Tree].map(|f| Rc::new(build(f))) } }
     pub fn fig(&self, f: Fig) -> Rc<Path> { self.figs[f as usize].clone() }
     /// `lw` is in units of the surrounding drawing, whatever the figure's size
     pub fn put(&self, g: &mut Gfx, f: Fig, r: f32, rot: f32, lw: f32, c: Col, core: f32) {
@@ -127,6 +154,34 @@ impl Art {
             Shape::Vesica => { g.push(); g.rotate(o.aim); g.scale(1.0 + 0.22 * h, 1.0); self.put(g, Fig::Vesica, r, 0.0, 3.0, c, 0.7); g.pop(); g.disc(o.aim.cos() * r * 0.08, o.aim.sin() * r * 0.08, r * (0.07 + 0.08 * h), Col::WHITE) }
             Shape::Sri => { self.put(g, Fig::Sri, z, 0.0, 2.0, c, 0.5); if h > 0.05 { let q = r * (1.1 + 0.7 * (1.0 - h)); g.stroke(Path::new().poly(3, q, -FRAC_PI_2, 0.0, 0.0).poly(3, q, FRAC_PI_2, 0.0, 0.0), 3.0, c.a(h), 0.6) } }
             Shape::Flower => { self.put(g, Fig::Flower, z, o.spin * 0.26, 2.0, rgb(0xe6f2ff), 0.4); if h > 0.05 { self.put(g, Fig::Seed, r * (1.0 + 1.1 * (1.0 - h)), -t * 0.3, 2.4, rgb(0x9fe8ff).a(h * 0.8), 0.4) } }
+            Shape::Torus => {
+                // sixteen rings swept round a circle; each shot turns the flow inside out
+                g.stroke(Path::new().circ(0.0, 0.0, r), 2.2, c, 0.4);
+                let m = mul(rx(1.0 + 0.16 * (t * 0.7).sin()), rz(0.2));
+                let flow = o.spin * 0.8 + t * 0.4;
+                let tube = 0.31 * (1.0 + 0.3 * h);
+                let pt = |u: f32, v: f32| { let q = 0.6 + tube * v.cos(); let a = ap(&m, u.cos() * q, u.sin() * q, tube * v.sin()); (a[0] * z, a[1] * z, a[2]) };
+                for i in 0..16 { let u = i as f32 / 16.0 * TAU + flow * 0.25; for k in 0..14 { let (a, b) = (pt(u, k as f32 / 14.0 * TAU), pt(u, (k + 1) as f32 / 14.0 * TAU)); g.seg(a.0, a.1, b.0, b.1, 2.0, c.a(0.45 + 0.55 * (0.5 + a.2 * 0.6).clamp(0.0, 1.0)), 0.3) } }
+                for k in 0..5 { let v = k as f32 / 5.0 * TAU + flow; let mut p = Path::new(); for j in 0..=36 { let a = pt(j as f32 / 36.0 * TAU, v); p.ln(a.0, a.1); } g.stroke(&p, 2.4, rgb(0x9dfcff).a(0.75), 0.5) }
+            }
+            Shape::Dodeca => {
+                let (a, b) = (0.577f32, 0.577 / PHI);
+                let d = 0.577 * PHI;
+                let mut v: Vec<V3> = (0..8).map(|i| [1, 2, 4].map(|k| if i & k > 0 { a } else { -a })).collect();
+                for s in [-1.0, 1.0] { for q in [-1.0, 1.0] { v.push([0.0, s * b, q * d]); v.push([s * b, q * d, 0.0]); v.push([q * d, 0.0, s * b]) } }
+                let side = 2.0 * b;
+                let mut e = vec![];
+                for i in 0..20 { for j in 0..i { let l = (0..3).map(|k| (v[i][k] - v[j][k]).powi(2)).sum::<f32>().sqrt(); if (l - side).abs() < 0.02 { e.push((i, j)) } } }
+                g.stroke(Path::new().circ(0.0, 0.0, r), 2.2, c, 0.4);
+                g.stroke(&solid(&v, &e, z * 0.93, o.spin * 0.63 + t * 0.35, 0.45, 1.0), 3.2, c, 0.7);
+                g.stroke(&solid(&v, &e, z * (0.42 + 0.3 * h), -o.spin * 0.63 - t * 0.35, 0.45, 1.0), 2.2, rgb(0xffe0a0), 0.6);
+            }
+            Shape::Tree => {
+                self.put(g, Fig::Tree, z, 0.0, 2.0, c.a(0.9), 0.3);
+                // light climbs from kingdom to crown, one sphere a shot
+                let at = (o.spin + t * 0.5).rem_euclid(10.0);
+                for (i, (x, y)) in SPHERES.iter().enumerate() { let d = ((9 - i) as f32 - at).rem_euclid(10.0); let k = (1.0 - d.min(10.0 - d) / 2.2).max(0.0).max(h * 0.8); if k > 0.0 { g.disc(x * z, y * z, z * 0.075, Col::WHITE.a(k)); g.glow(x * z, y * z, z * 0.3, c, 0.6 * k) } }
+            }
             Shape::Metatron => {
                 let cube: Vec<V3> = (0..8).map(|i| [1, 2, 4].map(|b| if i & b > 0 { 0.577 } else { -0.577 })).collect();
                 let edges: Vec<(usize, usize)> = (0..8usize).flat_map(|i| [1, 2, 4].into_iter().filter(move |b| i & b == 0).map(move |b| (i, i | b))).collect();
@@ -220,7 +275,7 @@ impl Art {
     /// Each tower throws its own small shape
     pub fn shot(&self, g: &mut Gfx, s: Shape, x: f32, y: f32, z: f32, rot: f32) {
         let mut p = Path::new();
-        match s { Shape::Merkaba => { p.poly(3, z, rot, x, y).poly(3, z, rot + PI, x, y); } Shape::Spiral => { p.poly(5, z * 0.8, rot, x, y); } _ => { p.poly(6, z * 0.8, rot, x, y); } }
+        match s { Shape::Merkaba => { p.poly(3, z, rot, x, y).poly(3, z, rot + PI, x, y); } Shape::Spiral => { p.poly(5, z * 0.8, rot, x, y); } Shape::Dodeca => { p.poly(5, z * 1.1, rot, x, y).poly(5, z * 0.6, rot + PI, x, y); } Shape::Tree => { p.circ(x, y, z * 0.6).circ(x, y, z * 0.25); } _ => { p.poly(6, z * 0.8, rot, x, y); } }
         g.stroke(&p, 4.0, rgb(s.spec().col), 0.9);
     }
 

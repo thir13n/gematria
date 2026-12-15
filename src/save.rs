@@ -10,8 +10,8 @@ const OLD_KEY: &str = "kanade.save.v1";
 pub struct Rank { pub cur: u32, pub best: u32 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub next: bool, pub tune: bool }
-impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, next: true, tune: true } } }
+pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool }
+impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, pub crew: Crew, pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
@@ -22,7 +22,10 @@ impl Save {
     pub fn load(calm: bool) -> Self {
         let read = |k: &str| store()?.get_item(k).ok()?.and_then(|s| serde_json::from_str::<Save>(&s).ok());
         let mut s = read(KEY).or_else(|| read(OLD_KEY)).unwrap_or_else(|| Save { set: Settings { calm, ..Default::default() }, ..Default::default() });
-        s.un = s.un.min(5);
+        s.un = s.un.min(8);
+        // songs added since this save: whoever has cleared the old last stage goes straight on
+        if s.un == 5 && s.ranks.get("techno").is_some_and(|r| r.best > 0) { s.un = 6 }
+        if ![1, 2, 4, 8].contains(&s.set.speed) { s.set.speed = 1 }
         s.heart = s.heart.max(1);
         for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1) }
         s

@@ -4,7 +4,7 @@ use js_sys::Reflect;
 use web_sys::*;
 
 pub enum Cue { Shot(Shape), Tap, Leak, Buy, Chorus }
-pub struct Audio { pub el: HtmlAudioElement, ctx: Option<AudioContext>, music: Option<GainNode>, fx: Option<GainNode>, low: Option<BiquadFilterNode>, pub root: f64, pub scale: [f64; 5], voices: u32, last: i64 }
+pub struct Audio { pub el: HtmlAudioElement, ctx: Option<AudioContext>, music: Option<GainNode>, fx: Option<GainNode>, low: Option<BiquadFilterNode>, pub root: f64, pub scale: [f64; 5], voices: u32, last: i64, heard: f64 }
 
 const SILENCE: &str = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 fn quiet(p: Result<js_sys::Promise, wasm_bindgen::JsValue>) { if let Ok(p) = p { wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(p).await; }) } }
@@ -13,7 +13,7 @@ impl Audio {
     pub fn new() -> Self {
         let el = HtmlAudioElement::new().unwrap();
         el.set_preload("auto");
-        Self { el, ctx: None, music: None, fx: None, low: None, root: 110.0, scale: [0.0, 2.0, 4.0, 7.0, 9.0], voices: 0, last: -1 }
+        Self { el, ctx: None, music: None, fx: None, low: None, root: 110.0, scale: [0.0, 2.0, 4.0, 7.0, 9.0], voices: 0, last: -1, heard: 0.0 }
     }
     /// Must run inside a click: browsers only let sound start from one
     pub fn unlock(&mut self, music: f64, fx: f64) {
@@ -44,11 +44,12 @@ impl Audio {
     pub fn muffle(&self, on: bool) {
         if let (Some(c), Some(l)) = (&self.ctx, &self.low) { if on { let _ = l.frequency().set_target_at_time(420.0, c.current_time(), 0.3); } else { let _ = l.frequency().cancel_scheduled_values(0.0); l.frequency().set_value(20000.0) } }
     }
-    /// Varispeed: pitch and tempo move together
-    pub fn rate(&self, r: f64) {
-        self.el.set_default_playback_rate(r);
-        self.el.set_playback_rate(r);
-        for k in ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"] { if Reflect::has(&self.el, &k.into()).unwrap_or(false) { let _ = Reflect::set(&self.el, &k.into(), &false.into()); } }
+    /// `tune` shifts pitch and tempo together; `speed` is the game's fast-forward, which leaves the pitch alone
+    pub fn rate(&self, tune: f64, speed: f64) {
+        let keep = speed > 1.0;
+        for k in ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"] { if Reflect::has(&self.el, &k.into()).unwrap_or(false) { let _ = Reflect::set(&self.el, &k.into(), &keep.into()); } }
+        self.el.set_default_playback_rate(tune * speed);
+        self.el.set_playback_rate(tune * speed);
     }
     pub fn tune(&mut self, root: f64, minor: bool) {
         self.root = root;
@@ -76,7 +77,14 @@ impl Audio {
     /// `step` is the sixteenth being played; at most four notes sound on each
     pub fn cue(&mut self, c: Cue, step: i64) {
         use OscillatorType::*;
-        if step != self.last { self.last = step; self.voices = 0 }
+        if step != self.last {
+            // at high speed the sixteenths would blur into a buzz: keep the ones an ear can separate
+            let t = self.ctx.as_ref().map_or(0.0, |c| c.current_time());
+            if step >= 0 && t - self.heard < 0.07 { return }
+            if step >= 0 { self.heard = t }
+            self.last = step;
+            self.voices = 0;
+        }
         self.voices += 1;
         if self.voices > 4 { return }
         let n = |k: i64| self.root * 2f64.powf((self.scale[k.rem_euclid(5) as usize] + 12.0 * k.div_euclid(5) as f64) / 12.0);
@@ -88,6 +96,9 @@ impl Audio {
             Cue::Shot(Shape::Sri) => self.tone(Sine, n(10 + w), 0.0, 0.02, 0.2, 0.15, None),
             Cue::Shot(Shape::Flower) => { self.tone(Sine, n(10), 0.0, 0.002, 0.7, 0.16, None); self.tone(Sine, n(12) * 2.01, 0.0, 0.002, 0.45, 0.07, None) }
             Cue::Shot(Shape::Metatron) => self.tone(Square, n(w), 0.0, 0.002, 0.06, 0.08, None),
+            Cue::Shot(Shape::Torus) => self.tone(Sine, n(0), 0.0, 0.05, 0.5, 0.4, Some(n(5))),
+            Cue::Shot(Shape::Dodeca) => { self.tone(Triangle, n(5), 0.0, 0.003, 0.3, 0.26, Some(n(0))); self.tone(Square, n(10 + w), 0.0, 0.002, 0.05, 0.05, None) }
+            Cue::Shot(Shape::Tree) => for (i, k) in [5, 7, 9].into_iter().enumerate() { self.tone(Sine, n(k), i as f64 * 0.03, 0.02, 0.35, 0.09, None) },
             Cue::Tap => self.tone(Triangle, n(15), 0.0, 0.001, 0.08, 0.16, None),
             Cue::Leak => self.tone(Sine, 180.0, 0.0, 0.004, 0.3, 0.4, Some(60.0)),
             Cue::Buy => { self.tone(Triangle, n(10), 0.0, 0.002, 0.1, 0.16, None); self.tone(Triangle, n(12), 0.06, 0.002, 0.16, 0.16, None) }

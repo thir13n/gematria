@@ -20,6 +20,7 @@ pub fn css_var(k: &str, c: u32) { let _ = doc().document_element().unwrap().unch
 pub fn progress(v: f64) { let _ = el::<HtmlElement>("lb").style().set_property("transform", &format!("scaleX({v})")); }
 pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none()); if let Some(t) = t { text("lt", t); progress(0.0) } }
 pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
+pub fn speed(v: u32) { text("spd", &format!("{v}×")); let b: Element = el("bSpeed"); let _ = b.set_attribute("aria-label", &format!("Game speed {v} times. Tap to change")); let _ = b.class_list().toggle_with_force("fast", v > 1); }
 pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
 pub fn chorus(fill: f64, full: bool, on: bool) {
     let e: HtmlElement = el("cho");
@@ -151,7 +152,9 @@ impl App {
                 let gold = self.sv.gold;
                 let m = max_n(c.lvl, gold);
                 self.put("sl", format!("{}{}", c.lvl, if c.lvl % 10 == 9 { " (next level: \u{d7}1.6)" } else { "" }));
-                self.put("sd", format!("{} a hit", fmt((c.id.spec().dmg * lvl_dmg(c.lvl) * self.sv.mult()).round())));
+                let lent = blessing(&self.sv.crew, &self.lay, i);
+                let note = if c.id == Shape::Tree { format!(", lends +{:.0}%", aura(c.lvl) * 100.0) } else if lent > 0.0 { format!(" (+{:.0}% from a Tree)", lent * 100.0) } else { String::new() };
+                self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * lvl_dmg(c.lvl) * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
                 let b = |n: u32, t: String| { let q = cost_n(c.lvl, n.max(1)); format!(r#"<button class="btn gold" data-a="up" data-n="{n}" {}>{t}<small class="num">{STAR}{}</small></button>"#, if n < 1 || q > gold { "disabled" } else { "" }, fmt(q)) };
                 let html = b(1, "+1 level".into()) + &b(10, "+10".into()) + &b(m, if m > 1 { format!("Max +{m}") } else { "Max".into() });
                 if self.texts.get("ub") != Some(&html) {
@@ -193,9 +196,9 @@ impl App {
         }).collect();
         let credits: String = songs.iter().map(|s| format!("<li>{}, {}</li>", s.name, s.by)).collect();
         self.show(Sheet::Setlist, &format!(r#"<div class="hd"><h2>Setlist</h2>{CLOSE}</div>{cards}
-<label class="file"><h3>Play your own song</h3><p>It is read on this device and never uploaded. Its key is nudged to the nearest of the six tones, which changes the speed slightly. Turn that off under Pause.</p><input type="file" id="own" accept="audio/*"></label>
-<details><summary>About the tones</summary><p>396, 417, 528, 639, 741 and 852 Hz are the “solfeggio frequencies” of sound-healing circles. The meanings are that tradition’s, not proven medicine. In gematria’s digit sums they reduce to 9, 3, 6, 9, 3, 6. Each song’s home note, drone and bowl sit on its tone.</p></details>
-<details><summary>Music credits</summary><p>All six tracks are CC0 (public domain), retuned here with an added drone and singing bowl. From the <a href="https://github.com/SoundSafari/CC0-1.0-Music">SoundSafari CC0 music collection</a>, first released on <a href="https://freemusicarchive.org">Free Music Archive</a>.</p><ul>{credits}</ul></details>"#));
+<label class="file"><h3>Play your own song</h3><p>It is read on this device and never uploaded. Its key is nudged to the nearest of the nine tones, which changes the speed slightly. Turn that off under Pause.</p><input type="file" id="own" accept="audio/*"></label>
+<details><summary>About the tones</summary><p>174, 285, 396, 417, 528, 639, 741, 852 and 963 Hz are the “solfeggio frequencies” of sound-healing circles. The meanings are that tradition’s, not proven medicine. In gematria’s digit sums every one reduces to 3, 6 or 9. Each song’s home note, drone and bowl sit on its tone.</p></details>
+<details><summary>Music credits</summary><p>All nine tracks are CC0 (public domain), retuned here with an added drone and singing bowl. From the <a href="https://github.com/SoundSafari/CC0-1.0-Music">SoundSafari CC0 music collection</a>, first released on <a href="https://freemusicarchive.org">Free Music Archive</a>.</p><ul>{credits}</ul></details>"#));
         let q = doc().query_selector_all("#sheet canvas[data-t]").unwrap();
         for i in 0..q.length() { thumb(&q.item(i).unwrap().unchecked_into(), &songs[i as usize]) }
     }
@@ -229,10 +232,10 @@ impl App {
         let range = |id: &str, l: &str, v: f64, lo: i32, hi: i32, st: i32, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="range" id="s-{id}" data-s="{id}" min="{lo}" max="{hi}" step="{st}" value="{v}">"#, sub(t));
         let check = |id: &str, l: &str, v: bool, t: &str| format!(r#"<label for="s-{id}">{l}{}</label><input type="checkbox" id="s-{id}" data-s="{id}" {}>"#, sub(t), if v { "checked" } else { "" });
         let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
-            + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Calm effects", s.calm, "Less movement and flashing");
+            + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>World tour</h3><p style="margin:4px 0 10px">Start over with your fans. You keep your open songs; starlight, levels, shapes and ranks reset. Each fan adds 4% damage.</p><div class="row"><button class="btn gold" data-a="tour" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape gains an orbiting point every 10 levels.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses.</li><li>Progress is saved in this browser only.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape gains an orbiting point every 10 levels.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 fans needed") } else { format!("Go on tour: +{} fans", fmt(fans)) }));
     }
@@ -340,6 +343,7 @@ impl App {
             " " if active.as_ref().map_or(true, |a| a.tag_name() == "BODY") => { e.prevent_default(); let h = self.lay.heart; self.beat_tap(Some((h.0 as f32, h.1 as f32 - 190.0))) }
             "c" | "C" => self.chorus_button(),
             "p" | "P" => self.pause_sheet(),
+            "s" | "S" => self.next_speed(),
             _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { self.slot_sheet(n - 1) },
         }
     }
@@ -366,6 +370,7 @@ pub fn bind() {
     let click = |id: &str, f: fn(&mut App)| on::<Event>(&el(id), "click", move |_| { app(f); });
     click("start", |a| a.start());
     click("bSet", |a| a.setlist());
+    click("bSpeed", |a| a.next_speed());
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
     click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });
