@@ -60,8 +60,9 @@ pub struct App {
     pub gfx: Gfx, art: Art, pub audio: Audio, pub sv: Save, pub songs: Vec<Rc<Song>>, pub song: Rc<Song>, pub run: Option<Run>, credited: f64, pub bonus: f64,
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
     pub lay: Rc<Layout>, lays: HashMap<(usize, bool), Rc<Layout>>, pub drag: Option<Drag>, pub moving: Option<usize>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
-    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
-    t: f64, last: f64, frames: u32, last_buy: i64, resync: f64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
+    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32), /// beats between the game's grid and the music's
+    pub off: f64,
+    t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
@@ -94,7 +95,7 @@ pub fn boot() -> Result<(), JsValue> {
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
         cache: HashMap::new(), wiped: false, lay: maps::build(0, false), lays: HashMap::new(), drag: None, moving: None, slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
-        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, resync: 0.0, soft: [0.3; 4], pal: 0, bars: vec![],
+        motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), off: 0.0, t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
@@ -144,7 +145,8 @@ async fn start(tk: u32, s: Rc<Song>, after: Option<String>) {
         let u = Url::create_object_url_with_blob(&b).ok()?;
         a.audio.el.set_src(&u);
         a.url = Some(u);
-        a.audio.rate(s.rate, a.sv.set.speed as f64);
+        a.audio.rate(s.rate);
+        a.audio.el.set_loop(a.sv.set.speed > 1);
         a.audio.el.play().ok()
     }).flatten();
     let ok = match p { Some(p) => JsFuture::from(p).await.is_ok(), None => false };
@@ -231,6 +233,16 @@ impl App {
         ui::loading(Some(&format!("Tuning up: {}", s.title())));
         spawn_local(start(self.token, s, after));
     }
+    /// On from the results. The same song at high speed plays straight through instead of starting over.
+    pub fn onward(&mut self) {
+        let Some(n) = self.next.clone() else { return };
+        if self.speed() > 1.0 && !self.silent && !self.audio.el.paused() && Rc::ptr_eq(&n, &self.song) {
+            self.token += 1;
+            self.close();
+            (self.ended, self.paused) = (false, false);
+            self.begin(n, false, None);
+        } else { self.play(n, None) }
+    }
     fn begin(&mut self, s: Rc<Song>, silent: bool, after: Option<String>) {
         ui::loading(None);
         self.silent = silent;
@@ -270,8 +282,10 @@ impl App {
     /// 1, 2, 4, 8 and round again
     pub fn next_speed(&mut self) {
         self.sv.set.speed = if self.sv.set.speed >= 8 { 1 } else { self.sv.set.speed * 2 };
-        self.audio.rate(self.song.rate, self.speed());
-        self.resync = now();
+        // a stage sped through can outlast what is left of the song, so let it come round again
+        self.audio.el.set_loop(self.sv.set.speed > 1);
+        // back at normal speed the notes follow the music again, so the music picks up where the stage has got to
+        if self.speed() == 1.0 && self.playing && !self.silent { self.audio.el.set_current_time(self.est * self.song.rate) }
         ui::speed(self.sv.set.speed);
         self.save();
     }
@@ -283,11 +297,18 @@ impl App {
         let dur = self.song.map.dur;
         if !self.silent {
             let c = self.audio.el.current_time() / self.song.rate;
-            let d = c - self.est;
-            if speed == 1.0 { self.est = if d.abs() > 0.12 { c } else { self.est + d * 0.06 } }
-            // fast-forward: the game sets the pace, and a browser that cannot play this fast is moved along
-            else if d.abs() < 0.25 * speed { self.est += d * 0.04 }
-            else if now() - self.resync > 1.0 && self.est < dur - 1.0 { self.resync = now(); self.audio.el.set_current_time(self.est * self.song.rate) }
+            if speed == 1.0 {
+                let d = c - self.est;
+                self.est = if d.abs() > 0.12 { c } else { self.est + d * 0.06 };
+            } else {
+                // the music plays on at its own pace while the game runs ahead, `speed` of its beats to each one heard:
+                // lean toward the nearest point where the two grids line up, never so hard that time stalls
+                let b = &self.song.map.beats;
+                let err = beat_of(b, c) * speed - beat_of(b, self.est);
+                self.off = err - err.round();
+                let lean = self.off * 60.0 / self.song.map.bpm * (1.0 - (-dt * 8.0).exp());
+                self.est += lean.clamp(-0.4 * dt * speed, 0.4 * dt * speed);
+            }
         }
         let t = self.sim_time().min(dur);
         let Some(run) = &mut self.run else { return };
@@ -332,7 +353,7 @@ impl App {
             let c = c - dt * (self.sv.set.speed as f64).sqrt();
             self.countdown = Some(c);
             self.put("cd", format!("in {}", c.max(0.0).ceil()));
-            if c <= 0.0 { self.countdown = None; if let Some(n) = self.next.clone() { self.play(n, None) } }
+            if c <= 0.0 { self.countdown = None; self.onward() }
         }
     }
 
@@ -809,4 +830,6 @@ impl App {
         ui::timeline(&self.bars, &bosses, (self.sim_time() / dur).min(1.0));
     }
 }
+/// Where a moment in seconds falls on the beat grid
+pub fn beat_of(beats: &[f64], t: f64) -> f64 { let ms = t * 1000.0; let i = beats.partition_point(|b| *b <= ms).clamp(1, beats.len() - 1) - 1; i as f64 + (ms - beats[i]) / (beats[i + 1] - beats[i]) }
 pub fn mix(a: Col, b: Col, k: f32) -> Col { Col { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 } }

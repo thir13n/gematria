@@ -265,7 +265,7 @@ impl App {
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>Rebirth</h3><p style="margin:4px 0 10px">Let the geometry dissolve and begin again. Your followers and open songs stay with you; starlight, levels, shapes, tuning and ranks return to nothing. Each follower adds 4% damage.</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Every song has its own map. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Every song has its own map. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>At 2×, 4× and 8× the stage runs ahead while the song plays on at its own pace.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 followers needed") } else { format!("Be reborn: +{} followers", fmt(fans)) }));
     }
@@ -277,7 +277,7 @@ impl App {
             "close" => self.close(),
             "song" => { let s = self.songs[num("data-i")].clone(); self.play(s, None) }
             "again" => { let s = self.song.clone(); self.play(s, None) }
-            "next" => if let Some(s) = self.next.clone() { self.play(s, None) },
+            "next" => self.onward(),
             "set" => { self.countdown = None; self.setlist() }
             "up" => if let Some(Sheet::Slot(i)) = self.sheet {
                 let n = num("data-n") as u32;

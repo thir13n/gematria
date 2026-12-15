@@ -44,12 +44,11 @@ impl Audio {
     pub fn muffle(&self, on: bool) {
         if let (Some(c), Some(l)) = (&self.ctx, &self.low) { if on { let _ = l.frequency().set_target_at_time(420.0, c.current_time(), 0.3); } else { let _ = l.frequency().cancel_scheduled_values(0.0); l.frequency().set_value(20000.0) } }
     }
-    /// `tune` shifts pitch and tempo together; `speed` is the game's fast-forward, which leaves the pitch alone
-    pub fn rate(&self, tune: f64, speed: f64) {
-        let keep = speed > 1.0;
-        for k in ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"] { if Reflect::has(&self.el, &k.into()).unwrap_or(false) { let _ = Reflect::set(&self.el, &k.into(), &keep.into()); } }
-        self.el.set_default_playback_rate(tune * speed);
-        self.el.set_playback_rate(tune * speed);
+    /// `tune` shifts pitch and tempo together. The game's own speed never touches the music.
+    pub fn rate(&self, tune: f64) {
+        for k in ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"] { if Reflect::has(&self.el, &k.into()).unwrap_or(false) { let _ = Reflect::set(&self.el, &k.into(), &false.into()); } }
+        self.el.set_default_playback_rate(tune);
+        self.el.set_playback_rate(tune);
     }
     pub fn tune(&mut self, root: f64, minor: bool) {
         self.root = root;

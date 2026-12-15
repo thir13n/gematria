@@ -635,6 +635,10 @@ function __wbg_get_imports() {
         __wbg_pause_35cb701edb524778: function() { return handleError(function (arg0) {
             arg0.pause();
         }, arguments); },
+        __wbg_paused_4657f6101dd11043: function(arg0) {
+            const ret = arg0.paused;
+            return ret;
+        },
         __wbg_performance_50e6a3f8dc80bbca: function(arg0) {
             const ret = arg0.performance;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -643,6 +647,10 @@ function __wbg_get_imports() {
             const ret = arg0.play();
             return ret;
         }, arguments); },
+        __wbg_playbackRate_e6fd92785ee03230: function(arg0) {
+            const ret = arg0.playbackRate;
+            return ret;
+        },
         __wbg_pointerId_79742963a7afa662: function(arg0) {
             const ret = arg0.pointerId;
             return ret;
@@ -782,6 +790,9 @@ function __wbg_get_imports() {
         },
         __wbg_set_lineWidth_12f039d09cd36dad: function(arg0, arg1) {
             arg0.lineWidth = arg1;
+        },
+        __wbg_set_loop_d9bbf869a2402fb8: function(arg0, arg1) {
+            arg0.loop = arg1 !== 0;
         },
         __wbg_set_playbackRate_049427241cbd1b47: function(arg0, arg1) {
             arg0.playbackRate = arg1;
@@ -950,7 +961,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 117, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 119, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7f51216486fb721d___convert__closures_____invoke___wasm_bindgen_7f51216486fb721d___JsValue__core_3f1dfa5f4c99aacb___result__Result_____wasm_bindgen_7f51216486fb721d___JsError___true_);
             return ret;
         },
