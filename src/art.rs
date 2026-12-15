@@ -98,7 +98,8 @@ fn rz(a: f32) -> M3 { let (s, c) = a.sin_cos(); [[c, -s, 0.0], [s, c, 0.0], [0.0
 fn ap(m: &M3, x: f32, y: f32, z: f32) -> V3 { [0, 1, 2].map(|i| m[i][0] * x + m[i][1] * y + m[i][2] * z) }
 
 #[derive(Clone, Copy)]
-pub struct TowerLook { pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32 }
+pub struct TowerLook { pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32, /// ranks in each talent branch
+    pub tal: [u8; 3] }
 pub struct FoeLook { pub kind: FoeKind, pub id: u32, pub slow: bool, pub flash: f32, pub t: f32, pub pulse: f32, pub calm: bool }
 #[derive(Clone, Copy)]
 pub struct GyroLook { pub a: f32, pub c: Col, pub d: Col, pub hit: f32, pub pulse: f32, /// 1 steady, 0 fallen
@@ -189,6 +190,14 @@ impl Art {
                 g.stroke(&solid(&cube, &edges, z * 0.62, o.spin * 0.35 + t * 0.3, 0.6, 1.0), 3.8, rgb(0xff8af0), 0.8);
             }
         }
+        // talents: three arcs outside the figure, each lit a third at a time
+        if o.tal != [0; 3] { for (i, k) in o.tal.iter().enumerate() { for j in 0..3 {
+            let a = -FRAC_PI_2 + (i as f32 - 1.0) * TAU / 3.0 + (j as f32 - 1.0) * 0.56;
+            let on = j < *k as usize;
+            let mut p = Path::new();
+            p.arc(0.0, 0.0, r * 1.11, a - 0.23, a + 0.23);
+            g.stroke(&p, if on { 4.2 } else { 1.6 }, if on { c } else { c.a(0.3) }, if on { 0.6 } else { 0.0 });
+        } } }
         // one satellite for every ten levels
         let n = (o.lvl / 10).min(9);
         if n > 0 {
@@ -270,6 +279,22 @@ impl Art {
                 line(g, &p, 8.0); eye(g, q * 0.04, q * 0.12, q * 0.3);
             }
         }
+        g.pop();
+    }
+    /// What a note is meant to be: round head, straight stem, one clean flag, and a halo that shows the power left in it
+    pub fn perfect(&self, g: &mut Gfx, c: Col, t: f32, left: f32) {
+        g.push();
+        g.glow(0.0, 0.0, 74.0, c, 0.5);
+        let mut p = Path::new();
+        p.arc(0.0, 0.0, 33.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * left.clamp(0.02, 0.9999));
+        g.disc(0.0, 0.0, 32.0, INK.a(0.8));
+        g.stroke(&p, 3.6, c, 0.8);
+        g.stroke(Path::new().poly(6, 33.0, t * 0.8, 0.0, 0.0), 1.2, c.a(0.5), 0.0);
+        g.push(); g.translate(-3.0, 9.0); g.rotate(-0.35); g.scale(1.0, 0.76); g.disc(0.0, 0.0, 10.5, Col::WHITE); g.pop();
+        g.seg(6.0, 6.0, 6.0, -20.0, 3.6, Col::WHITE, 0.0);
+        let mut f = Path::new();
+        f.mv(6.0, -20.0).cubic(7.0, -11.0, 18.0, -10.0, 14.5, 2.0);
+        g.stroke(&f, 3.6, Col::WHITE, 0.0);
         g.pop();
     }
     /// Each tower throws its own small shape

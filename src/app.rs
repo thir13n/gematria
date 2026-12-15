@@ -39,7 +39,7 @@ enum FxKind {
     Ring { x: f32, y: f32, r: f32, c: Col },
     Bloom { x: f32, y: f32, r: f32 },
     Vortex { x: f32, y: f32, r: f32 },
-    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, big: bool },
+    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, r: f32, big: bool },
     Beam { x: f32, y: f32, a: f32, l: f32, c: Col },
     Chain { x: f32, y: f32, to: Vec<(u32, f32, f32)>, c: Col },
 }
@@ -235,7 +235,7 @@ impl App {
         el::<HtmlElement>("hud").set_hidden(false);
         let _ = el::<HtmlElement>("title").class_list().add_1("out");
         let rank = self.sv.rank(s.id).cur;
-        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart });
+        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
         run.auto_chorus = self.sv.set.chorus;
         self.run = Some(run);
         self.resize();
@@ -342,7 +342,7 @@ impl App {
         let gold = rgb(0xffc53a);
         for e in evs {
             match e {
-                GameEvent::Fire { slot, shape, to } => {
+                GameEvent::Fire { slot, shape, to, r, both } => {
                     let k = shape.spec();
                     let (x, y) = (self.lay.slots[slot].0 as f32, self.lay.slots[slot].1 as f32);
                     let (id, tx, ty) = (to[0].0, to[0].1 as f32, to[0].2 as f32);
@@ -354,12 +354,15 @@ impl App {
                     self.cue(Cue::Shot(shape), step);
                     let c = rgb(k.col);
                     let (k, d) = match k.attack {
-                        Attack::Pull => (FxKind::Vortex { x, y, r: k.range as f32 }, 0.6),
-                        Attack::Nova => (FxKind::Bloom { x, y, r: k.range as f32 }, 0.55),
-                        Attack::Pierce => (FxKind::Beam { x, y, a, l: k.range as f32 * 1.45, c }, 0.28),
+                        Attack::Pull => (FxKind::Vortex { x, y, r: r as f32 }, 0.6),
+                        Attack::Nova => (FxKind::Bloom { x, y, r: r as f32 }, 0.55),
+                        Attack::Pierce => (FxKind::Beam { x, y, a, l: r as f32, c }, 0.28),
                         Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.34),
-                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, big: matches!(k.attack, Attack::Splash | Attack::Heavy) }, 0.12),
+                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, r: r as f32, big: matches!(k.attack, Attack::Splash | Attack::Heavy) }, 0.12),
                     };
+                    // extra targets get their own shots; a beam that looks both ways gets its twin
+                    if let FxKind::Shot { big, .. } = k { for o in to.iter().skip(1) { self.fx.push(Fx { k: FxKind::Shot { x, y, foe: o.0, tx: o.1 as f32, ty: o.2 as f32, shape, r: r as f32, big }, t: 0.0, d }) } }
+                    if both { self.fx.push(Fx { k: FxKind::Beam { x, y, a: a + PI, l: r as f32, c }, t: 0.0, d }) }
                     self.fx.push(Fx { k, t: 0.0, d });
                 }
                 GameEvent::Hit { x, y, r, dmg, strong, attack, slot } => {
@@ -375,6 +378,13 @@ impl App {
                     self.ring(x, y, k.r as f32 * 2.0, rgb(0xfff6e4), 0.3);
                     if k.cost > 2.0 { self.float(x, y - 30.0, format!("+{}", fmt(pay.max(1.0))), gold, if boss { 46.0 } else { 26.0 }) }
                     if boss { self.shake = 1.0; self.banner("Cacophony resolved".into(), format!("+{} starlight", fmt(pay)), gold) }
+                }
+                GameEvent::Perfect => { self.cue(Cue::Perfect, -9); let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, GOLD, 0.4) }
+                GameEvent::Clash { x, y, spent } => {
+                    let (x, y) = (x as f32, y as f32);
+                    self.cue(Cue::Clash, -11);
+                    self.spark(x, y, GOLD, if spent { 14 } else { 7 }, 260.0);
+                    self.ring(x, y, if spent { 85.0 } else { 55.0 }, GOLD, 0.3);
                 }
                 GameEvent::Leak => { self.cue(Cue::Leak, -kills); self.shake = (self.shake + 0.45).min(1.0); self.gyro_hit = 1.0; ui::replay("hp", "hurt") }
                 GameEvent::Broken => { self.audio.muffle(true); self.banner("The gyroscope has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
@@ -493,13 +503,13 @@ impl App {
             // a bar line of light runs down the staff with the beat
             if !broken && !calm { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(i, -36.0), pt(i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
         }
-        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, k.range as f32, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, k.range as f32, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
+        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = c.reach() as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
 
         // a Tree of Life is joined to every shape it strengthens
         for (i, c) in self.sv.crew.iter().enumerate() {
             if !c.is_some_and(|c| c.id == Shape::Tree) { continue }
             let (x, y) = lay.slots[i];
-            for (j, o) in self.sv.crew.iter().enumerate() { let (a, b) = lay.slots[j]; if j != i && o.is_some() && (a - x).hypot(b - y) < Shape::Tree.spec().range { let g = &mut self.gfx; let c = rgb(Shape::Tree.spec().col); g.seg(x as f32, y as f32, a as f32, b as f32, 3.0, c.a(0.35 + 0.3 * beat), 0.3); if !calm { let u = (pos / 2.0).fract(); g.disc((x + (a - x) * u as f64) as f32, (y + (b - y) * u as f64) as f32, 6.0, Col::WHITE.a(0.8 * (u * PI).sin())) } } }
+            for (j, o) in self.sv.crew.iter().enumerate() { let (a, b) = lay.slots[j]; if j != i && o.is_some() && (a - x).hypot(b - y) < c.map_or(0.0, |c| c.lends_to()) { let g = &mut self.gfx; let c = rgb(Shape::Tree.spec().col); g.seg(x as f32, y as f32, a as f32, b as f32, 3.0, c.a(0.35 + 0.3 * beat), 0.3); if !calm { let u = (pos / 2.0).fract(); g.disc((x + (a - x) * u as f64) as f32, (y + (b - y) * u as f64) as f32, 6.0, Col::WHITE.a(0.8 * (u * PI).sin())) } } }
         }
         // towers
         let afford = self.sv.gold >= hire_cost(self.sv.hired());
@@ -515,12 +525,14 @@ impl App {
             g.push();
             g.translate(x, y);
             if let Some(c) = self.sv.crew[i] {
-                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat });
+                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
                 let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
                 g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(c.id.spec().col), 0.0);
                 g.seg(-hw, 82.0, hw, 82.0, 31.0, INK, 0.0);
                 g.text(&v, 0.0, 82.0, 24.0, Col::WHITE, None);
+                // a gold diamond: talent points waiting
+                if c.unspent() > 0 { let mut p = Path::new(); p.poly(4, 13.0 + 2.5 * beat, 0.0, hw + 30.0, 82.0); g.fill(&p, GOLD); g.stroke(&p, 3.0, INK, 0.0) }
             } else { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, if afford { pd } else { rgb(0x9a93b5) }, afford, beat) }
             g.pop();
         }
@@ -560,6 +572,14 @@ impl App {
                 g.rect(x - w / 2.0, yy, w * (f.hp / f.max).max(0.0) as f32, 6.0, Col::WHITE);
             }
         }
+        // the perfect ones, coming the other way
+        for p in &run.perfects {
+            for j in 1..9 { let q = lay.at((p.d + j as f64 * 0.007).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
+            g.push();
+            g.translate(p.x as f32, p.y as f32 - 4.0 * beat);
+            self.art.perfect(g, GOLD, if calm { 0.0 } else { t }, (p.power / p.max) as f32);
+            g.pop();
+        }
         // shots and bursts
         let find = |id: u32, x: f32, y: f32| run.foes.iter().find(|f| f.id == id).map_or((x, y), |f| (f.x as f32, f.y as f32));
         let mut more = vec![];
@@ -581,10 +601,10 @@ impl App {
                     for i in 0..7 { for j in 0..=12 { let v = j as f32 / 12.0; let a = i as f32 / 7.0 * TAU + v * 1.5 + u * 2.2; let d = *r * (1.0 - u * 0.85) * (0.35 + 0.65 * v); let (px, py) = (*x + a.cos() * d, *y + a.sin() * d); if j == 0 { p.mv(px, py) } else { p.ln(px, py) }; } }
                     g.stroke(&p, 4.0, rgb(0x35e8ff).a((1.0 - u) * 0.9), 0.5);
                 }
-                FxKind::Shot { x, y, foe, tx, ty, shape, big } => {
+                FxKind::Shot { x, y, foe, tx, ty, shape, r, big } => {
                     (*tx, *ty) = find(*foe, *tx, *ty);
                     self.art.shot(g, *shape, *x + (*tx - *x) * u, *y + (*ty - *y) * u, if *big { 26.0 } else { 17.0 }, f.t * 16.0);
-                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: 105.0, c: rgb(shape.spec().col) }, t: 0.0, d: 0.28 }) }
+                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: if *shape == Shape::Merkaba { *r } else { 80.0 }, c: rgb(shape.spec().col) }, t: 0.0, d: 0.28 }) }
                 }
                 FxKind::Beam { x, y, a, l, c } => { let (s0, s1) = ((u * 1.5 - 0.5).max(0.0) * *l, (u * 1.5).min(1.0) * *l); let (s, k) = a.sin_cos(); g.seg(*x + k * s0, *y + s * s0, *x + k * s1, *y + s * s1, 14.0 * (1.0 - u * 0.6), *c, 1.0) }
                 FxKind::Chain { x, y, to, c } => {
@@ -682,7 +702,7 @@ impl App {
             let m = p.w.min(p.h);
             match p.shape {
                 None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0 }),
-                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, s, 78.0, TowerLook { t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0 }) }
+                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, s, 78.0, TowerLook { t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
             }
             g.pop();
             at.push((x, y));

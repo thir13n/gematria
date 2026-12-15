@@ -74,13 +74,16 @@ impl Shape {
 pub const SLOTS: usize = 9;
 /// How much a Tree of Life at this level adds to each neighbour's damage
 pub fn aura(l: u32) -> f64 { (0.24 + 0.01 * l as f64).min(0.75) }
-/// The total lent to one circle by the trees around it
-pub fn blessing(crew: &Crew, lay: &Layout, slot: usize) -> f64 {
+fn trees<'a>(crew: &'a Crew, lay: &'a Layout, slot: usize) -> impl Iterator<Item = &'a Tower> {
     let (x, y) = lay.slots[slot];
-    let reach = Shape::Tree.spec().range;
-    crew.iter().enumerate().filter_map(|(j, c)| { let c = (*c)?; (j != slot && c.id == Shape::Tree && (lay.slots[j].0 - x).hypot(lay.slots[j].1 - y) < reach).then(|| aura(c.lvl)) }).sum()
+    crew.iter().enumerate().filter_map(move |(j, c)| c.as_ref().filter(|c| j != slot && c.id == Shape::Tree && (lay.slots[j].0 - x).hypot(lay.slots[j].1 - y) < c.lends_to()))
 }
+/// The total damage lent to one circle by the trees around it
+pub fn blessing(crew: &Crew, lay: &Layout, slot: usize) -> f64 { trees(crew, lay, slot).map(|c| c.lends()).sum() }
+fn harvest(crew: &Crew, lay: &Layout, slot: usize) -> f64 { trees(crew, lay, slot).map(|c| [0.0, 0.15, 0.3, 0.5][c.rank(2)]).fold(0.0, f64::max) }
 const HOP: f64 = 0.11;
+/// Beats a perfect note takes to run the whole staff
+const PERFECT_BEATS: f64 = 16.0;
 pub fn lvl_dmg(l: u32) -> f64 { (1.0 + 0.22 * (l as f64 - 1.0)) * 1.6f64.powi((l / 10) as i32) }
 pub fn lvl_cost(l: u32) -> f64 { (9.0 * 1.17f64.powi(l as i32 - 1)).ceil() }
 pub fn hire_cost(n: usize) -> f64 { if n == 0 { 0.0 } else { (15.0 * 2.75f64.powi(n as i32 - 1)).ceil() } }
@@ -89,7 +92,26 @@ pub fn fan_mult(f: f64) -> f64 { 1.0 + 0.04 * f }
 pub fn fans_for(total: f64) -> f64 { ((total / 25000.0).powf(0.45) * 4.0).floor() }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
-pub struct Tower { pub id: Shape, pub lvl: u32 }
+pub struct Tower { pub id: Shape, pub lvl: u32, /// ranks taken in each talent branch, 0 to 3
+    #[serde(default)] pub tal: [u8; 3] }
+impl Tower {
+    pub fn new(id: Shape, lvl: u32) -> Self { Self { id, lvl, tal: [0; 3] } }
+    pub fn points(&self) -> u32 { (self.lvl / crate::talents::LEVELS_PER_POINT).min(9) }
+    pub fn unspent(&self) -> u32 { self.points().saturating_sub(self.tal.iter().map(|t| *t as u32).sum()) }
+    fn rank(&self, b: usize) -> usize { self.tal[b].min(3) as usize }
+    /// How far this shape sees
+    pub fn reach(&self) -> f64 {
+        self.id.spec().range * match self.id {
+            Shape::Vesica => 1.0 + 0.15 * self.rank(0) as f64,
+            Shape::Flower => 1.0 + 0.12 * self.rank(0) as f64,
+            Shape::Tree => [1.0, 1.2, 1.4, 1.4][self.rank(1)],
+            _ => 1.0,
+        }
+    }
+    /// How far a Tree of Life lends its strength
+    pub fn lends_to(&self) -> f64 { if self.rank(1) == 3 { f64::MAX } else { self.reach() } }
+    pub fn lends(&self) -> f64 { aura(self.lvl) + [0.0, 0.1, 0.2, 0.35][self.rank(0)] }
+}
 pub type Crew = [Option<Tower>; SLOTS];
 
 struct Rng(i32);
@@ -261,28 +283,36 @@ impl Layout {
 
 // ---- one play of one song ----
 #[derive(Clone, Debug)]
-pub struct Foe { pub id: u32, pub kind: FoeKind, pub hp: f64, pub max: f64, pub d: f64, pub slow: f64, pub off: f64, pub flash: f64, pub x: f64, pub y: f64, pub dead: bool }
-struct Hit { t: f64, foe: u32, d: f64, band: i32, slot: Option<usize>, attack: Attack }
+pub struct Foe { pub id: u32, pub kind: FoeKind, pub hp: f64, pub max: f64, pub d: f64, /// seconds of slowness left, and how slow
+    pub slow: f64, pub drag: f64, /// seconds held still
+    pub hold: f64, pub off: f64, pub flash: f64, pub x: f64, pub y: f64, pub dead: bool }
+struct Hit { t: f64, foe: u32, d: f64, band: i32, slot: Option<usize>, attack: Attack, by: Option<Tower> }
+/// A clean note from the gyroscope, running the staff backwards. It spends its power on whatever it meets.
+#[derive(Clone, Debug)]
+pub struct Perfect { pub id: u32, pub d: f64, pub x: f64, pub y: f64, pub power: f64, pub max: f64 }
 #[derive(Clone, Debug)]
 pub enum GameEvent {
-    Fire { slot: usize, shape: Shape, to: Vec<(u32, f64, f64)> },
+    /// `r` is the reach or blast radius after talents; `both` sends a beam each way
+    Fire { slot: usize, shape: Shape, to: Vec<(u32, f64, f64)>, r: f64, both: bool },
+    Perfect, Clash { x: f64, y: f64, spent: bool },
     Hit { x: f64, y: f64, r: f64, dmg: f64, strong: bool, attack: Attack, slot: Option<usize> },
     Kill { x: f64, y: f64, kind: FoeKind, pay: f64 },
     Leak, Broken, Chorus, Wave(usize),
 }
-pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32 }
+pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32, pub gyro: [u8; 3] }
 pub struct Run {
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, hp_k: f64, pay_k: f64,
     pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, pub t: f64, pub bi: usize, pub pos: f64, pub step: i64, si: usize,
     pub events: Vec<GameEvent>, pub kills: u32, pub earned: f64, pub meter: f64, pub chorus: u32, pub auto_chorus: bool, pub broken: bool, next_id: u32,
     pub wave: Option<usize>, combo: u32, pub best: u32, pub dealt: [f64; SLOTS], last_tap: f64,
+    pub gyro: [u8; 3], pub perfects: Vec<Perfect>, due: Vec<f64>, filled: f64, pub by_gyro: f64, streak: [(u32, u32); SLOTS], shots: [u32; SLOTS],
 }
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
         Self { plan: plan(&c.map), map: c.map, lay: c.layout, rank: c.rank, mult: c.mult, hp_k: c.base * 1.5f64.powi(c.rank as i32 - 1), pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, step: -1, si: 0, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
-            next_id: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0 }
+            next_id: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
     pub fn energy(&self) -> f64 { self.plan.e[self.bi.min(self.plan.e.len() - 1)] }
     pub fn band(&self, b: usize) -> f64 { self.plan.bands[b].get(self.bi).copied().unwrap_or(0.0) }
@@ -297,7 +327,7 @@ impl Run {
         self.next_id += 1;
         let hp = kind.spec().hp * self.hp_k;
         let (x, y) = self.lay.at(d);
-        self.foes.push(Foe { id: self.next_id, kind, hp, max: hp, d, slow: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
+        self.foes.push(Foe { id: self.next_id, kind, hp, max: hp, d, slow: 0.0, drag: 0.5, hold: 0.0, off: ((self.next_id * 37 % 7) as f64 - 3.0) * 7.0, flash: 0.0, x, y, dead: false });
     }
     pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0, t - self.t); self.tick(crew, dt) } }
     fn tick(&mut self, crew: &Crew, dt: f64) {
@@ -317,7 +347,8 @@ impl Run {
         for f in &mut self.foes {
             f.slow = (f.slow - dt).max(0.0);
             f.flash = (f.flash - dt * 6.0).max(0.0);
-            f.d += dt / (f.kind.spec().beats * bl) * pulse * if f.slow > 0.0 { 0.5 } else { 1.0 };
+            f.hold = (f.hold - dt).max(0.0);
+            f.d += dt / (f.kind.spec().beats * bl) * pulse * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
             (f.x, f.y) = lay.at(f.d);
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
         }
@@ -328,10 +359,11 @@ impl Run {
             self.emit(GameEvent::Leak);
             if self.hp <= 0.0 { self.hp = 0.0; self.broken = true; self.emit(GameEvent::Broken) }
         }
+        self.duel(crew, dt / (PERFECT_BEATS * bl), bl);
         while self.step < st { self.step += 1; if self.step >= 0 { self.play(crew, self.step) } }
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hits).into_iter().partition(|h| h.t <= self.t);
         self.hits = rest;
-        for h in due { self.land(h) }
+        for h in due { self.land(h, crew) }
         self.foes.retain(|f| !f.dead);
     }
     fn play(&mut self, crew: &Crew, g: i64) {
@@ -341,90 +373,203 @@ impl Run {
             self.chorus = self.chorus.saturating_sub(1);
             if self.auto_chorus && self.meter >= 100.0 && self.chorus == 0 && (e > 0.6 || self.foes.len() > 9) { self.start_chorus(); }
         }
+        let bl = (self.map.beats[self.bi + 1] - self.map.beats[self.bi]) / 1000.0;
         for (i, c) in crew.iter().enumerate() {
             let Some(c) = c else { continue };
             let k = c.id.spec();
-            if !c.id.plays(s, e) && !(self.chorus > 0 && c.id.plays((s + if c.id == Shape::Spiral { 1 } else { 2 }) % 16, e)) { continue }
+            let heard = if c.id == Shape::Metatron { e + [0.0, 0.18, 0.36, 1.0][c.rank(0)] } else { e };
+            let mut force = 1.0;
+            let mut on = c.id.plays(s, heard) || (self.chorus > 0 && c.id.plays((s + if c.id == Shape::Spiral { 1 } else { 2 }) % 16, heard));
+            if c.id == Shape::Flower && s == 8 && c.rank(2) > 0 && !on { on = true; force = [0.0, 0.35, 0.6, 1.0][c.rank(2)] }
+            if !on { continue }
             let (sx, sy) = self.lay.slots[i];
-            let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < k.range * k.range }).collect();
+            let reach = c.reach();
+            let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < reach * reach }).collect();
             if near.is_empty() { continue }
             near.sort_by(|&a, &b| self.foes[b].d.total_cmp(&self.foes[a].d));
-            let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 };
+            let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force;
+            self.shots[i] += 1;
+            let shot = self.shots[i];
             let now = self.t;
             let mut new = vec![];
-            let mut hit = |f: &Foe, m: f64, delay: f64| new.push(Hit { t: now + delay, foe: f.id, d: d * m, band: k.band as i32, slot: Some(i), attack: k.attack });
+            let mut hit = |f: &Foe, m: f64, delay: f64| new.push(Hit { t: now + delay, foe: f.id, d: d * m, band: k.band as i32, slot: Some(i), attack: k.attack, by: Some(*c) });
             let pick = if k.attack == Attack::Heavy { *near.iter().max_by(|&&a, &&b| self.foes[a].hp.total_cmp(&self.foes[b].hp)).unwrap() } else { near[0] };
             let target = self.foes[pick].clone();
-            let mut to = vec![(target.id, target.x, target.y)];
-            match k.attack {
-                Attack::Shot | Attack::Heavy | Attack::Tap => hit(&target, 1.0, HOP),
-                Attack::Pull => {
-                    for &j in &near { let f = &self.foes[j]; hit(f, 1.0, 0.05 + (f.x - sx).hypot(f.y - sy) / 1600.0) }
-                    // heavy notes are harder to move
-                    for &j in &near { let f = &mut self.foes[j]; f.d = (f.d - 0.05 / (f.kind.spec().cost + 1.0).sqrt()).max(0.006) }
+            let mark = |f: &Foe| (f.id, f.x, f.y);
+            let gap = |a: &Foe, b: &Foe| (a.x - b.x).hypot(a.y - b.y);
+            let mut to = vec![mark(&target)];
+            let mut r = reach;
+            let mut both = false;
+            match c.id {
+                Shape::Merkaba => {
+                    r = 105.0 * (1.0 + 0.2 * c.rank(0) as f64);
+                    let mut blast = |at: &Foe, m: f64, delay: f64| for f in &self.foes { if !f.dead && gap(f, at) < r { hit(f, m * if f.id == at.id { 1.0 } else { 0.65 }, delay) } };
+                    blast(&target, 1.0, HOP);
+                    if c.rank(0) == 3 { blast(&target, 0.6, HOP + bl * 0.5) }
+                    // the counter-rotating half looks for a note outside the first blast
+                    if c.rank(1) > 0 { if let Some(&j) = near.iter().find(|&&j| gap(&self.foes[j], &target) >= r).or(near.get(1)) { let o = &self.foes[j]; to.push(mark(o)); blast(o, [0.0, 0.4, 0.7, 1.0][c.rank(1)], HOP) } }
                 }
-                Attack::Splash => for f in &self.foes { if !f.dead && (f.x - target.x).powi(2) + (f.y - target.y).powi(2) < 105.0 * 105.0 { hit(f, if f.id == target.id { 1.0 } else { 0.65 }, HOP) } },
-                Attack::Pierce => {
+                Shape::Spiral => {
+                    let st = &mut self.streak[i];
+                    *st = if st.0 == target.id { (target.id, (st.1 + 1).min(8)) } else { (target.id, 0) };
+                    let ramp = 1.0 + [0.0, 0.08, 0.14, 0.22][c.rank(0)] * st.1 as f64;
+                    let crit = if c.rank(2) > 0 && shot % [8, 8, 5, 3][c.rank(2)] == 0 { 2.618 } else { 1.0 };
+                    hit(&target, ramp * crit, HOP);
+                    for &j in near.iter().skip(1).take(c.rank(1)) { hit(&self.foes[j], 0.4 * crit, HOP); to.push(mark(&self.foes[j])) }
+                }
+                Shape::Vesica => {
+                    r = reach * 1.45;
+                    both = c.rank(0) == 3;
                     let a = (target.y - sy).atan2(target.x - sx);
                     let (cy, cx) = a.sin_cos();
-                    for f in &self.foes {
-                        let (dx, dy) = (f.x - sx, f.y - sy);
-                        let al = dx * cx + dy * cy;
-                        if !f.dead && al > 0.0 && al < k.range * 1.45 && (dx * cy - dy * cx).abs() < 38.0 + f.kind.spec().r * 0.5 { hit(f, 1.0, 0.05 + al / 2600.0) }
+                    let wide = 38.0 * [1.0, 1.5, 2.0, 2.5][c.rank(1)];
+                    let grow = [0.0, 0.3, 0.6, 1.0][c.rank(2)];
+                    for way in if both { &[1.0, -1.0][..] } else { &[1.0][..] } {
+                        let mut line: Vec<(f64, &Foe)> = self.foes.iter().filter(|f| !f.dead).filter_map(|f| {
+                            let (dx, dy) = ((f.x - sx) * way, (f.y - sy) * way);
+                            let al = dx * cx + dy * cy;
+                            (al > 0.0 && al < r && (dx * cy - dy * cx).abs() < wide + f.kind.spec().r * 0.5).then_some((al, f))
+                        }).collect();
+                        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        for (n, (al, f)) in line.into_iter().enumerate() { hit(f, (1.0 + grow * n.min(6) as f64) * if c.rank(1) == 3 { 1.25 } else { 1.0 }, 0.05 + al / 2600.0) }
                     }
                 }
-                Attack::Chain => {
-                    hit(&target, 1.0, HOP);
-                    let mut cur = (target.x, target.y);
-                    for n in 1..4 {
-                        let mut best: Option<&Foe> = None;
-                        let mut bd = 190.0 * 190.0;
-                        for f in &self.foes {
-                            let q = (f.x - cur.0).powi(2) + (f.y - cur.1).powi(2);
-                            if !f.dead && q < bd && !to.iter().any(|s| s.0 == f.id) { bd = q; best = Some(f) }
-                        }
-                        let Some(b) = best else { break };
-                        hit(b, 0.85, HOP + n as f64 * 0.05);
-                        to.push((b.id, b.x, b.y));
-                        cur = (b.x, b.y);
+                Shape::Sri => {
+                    let leaps = 4 + 2 * c.rank(1);
+                    let far = 190.0 * if c.rank(2) > 0 { 1.25 } else { 1.0 };
+                    let mut path = vec![target.clone()];
+                    while path.len() < leaps {
+                        let cur = path.last().unwrap();
+                        let step = |fresh: bool| self.foes.iter().filter(|f| !f.dead && f.id != cur.id && gap(f, cur) < far && (!fresh || !path.iter().any(|p| p.id == f.id))).min_by(|a, b| gap(a, cur).total_cmp(&gap(b, cur)));
+                        // with the second branch, leaps may double back once fresh notes run out
+                        let Some(b) = step(true).or_else(|| if c.rank(1) > 0 { step(false) } else { None }) else { break };
+                        path.push(b.clone());
+                    }
+                    let end = path.len() - 1;
+                    for (n, f) in path.iter().enumerate() {
+                        let fade = if n == 0 { 1.0 } else { match c.rank(2) { 0 => 0.85, 1 => 1.0, 2 => 1.0 + 0.12 * n as f64, _ => 1.0 + 0.25 * n as f64 } };
+                        hit(f, fade * if n == end { [1.0, 1.6, 2.4, 3.5][c.rank(0)] } else { 1.0 }, HOP + n as f64 * 0.05);
+                        if n > 0 { to.push(mark(f)) }
                     }
                 }
-                Attack::Nova => {
+                Shape::Flower => {
+                    for &j in &near { let f = &self.foes[j]; hit(f, if c.rank(0) == 3 { 1.25 } else { 1.0 }, 0.05 + (f.x - sx).hypot(f.y - sy) / 1600.0) }
+                    for &j in &near { let f = &mut self.foes[j]; f.slow = f.slow.max([1.6, 2.4, 3.2, 3.6][c.rank(1)]); f.drag = if c.rank(1) == 3 { 0.25 } else { f.drag.min(0.5) } }
+                }
+                Shape::Metatron => {
+                    let lift = if c.rank(2) == 3 { 1.2 } else { 1.0 };
+                    if c.rank(1) > 0 && shot % 13 == 0 { for (n, &j) in near.iter().enumerate() { let f = &self.foes[j]; hit(f, lift * [0.0, 1.0, 2.0, 3.5][c.rank(1)], HOP); if n > 0 { to.push(mark(f)) } } } else { hit(&target, lift, HOP) }
+                }
+                Shape::Torus => {
                     for &j in &near { let f = &self.foes[j]; hit(f, 1.0, 0.05 + (f.x - sx).hypot(f.y - sy) / 1600.0) }
-                    for &j in &near { self.foes[j].slow = 1.6 }
+                    // heavy notes are harder to move
+                    for &j in &near { let f = &mut self.foes[j]; let w = (f.kind.spec().cost + 1.0).sqrt(); f.d = (f.d - 0.05 * [1.0, 1.5, 2.0, 2.8][c.rank(0)] / w).max(0.006); f.hold = f.hold.max([0.0, 0.7, 1.2, 1.8][c.rank(1)] / w) }
                 }
+                Shape::Dodeca => {
+                    hit(&target, 1.0, HOP);
+                    if c.rank(1) > 0 { for f in &self.foes { if !f.dead && f.id != target.id && gap(f, &target) < 120.0 { hit(f, [0.0, 0.3, 0.5, 0.8][c.rank(1)], HOP + 0.05) } } }
+                }
+                Shape::Tree => hit(&target, 1.0, HOP),
             }
             self.hits.append(&mut new);
-            self.emit(GameEvent::Fire { slot: i, shape: c.id, to });
+            self.emit(GameEvent::Fire { slot: i, shape: c.id, to, r, both });
         }
     }
-    fn land(&mut self, h: Hit) {
-        let Some(f) = self.foes.iter_mut().find(|f| f.id == h.foe && !f.dead) else { return };
+    fn land(&mut self, h: Hit, crew: &Crew) {
+        let Some(i) = self.foes.iter().position(|f| f.id == h.foe && !f.dead) else { return };
+        let f = &mut self.foes[i];
         let k = f.kind.spec();
         let strong = k.band == h.band;
-        let d = h.d * if strong { 1.5 } else { 1.0 };
+        let mut d = h.d * if strong { 1.5 } else { 1.0 };
+        let mut charge = 0.0;
+        if let Some(c) = &h.by {
+            match c.id {
+                Shape::Merkaba if c.rank(2) > 0 => { if c.rank(2) == 3 && f.slow > 0.0 { d *= 1.4 } f.slow = f.slow.max([0.0, 0.5, 0.9, 1.2][c.rank(2)]) }
+                Shape::Metatron => charge = [0.0, 0.12, 0.22, 0.35][c.rank(2)],
+                Shape::Torus => d *= 1.0 + f.d * [0.0, 0.8, 1.6, 2.8][c.rank(2)],
+                Shape::Dodeca => {
+                    if matches!(f.kind, FoeKind::Flat | FoeKind::Cacophony) { d *= [1.0, 1.4, 1.9, 2.6][c.rank(2)] }
+                    if f.kind != FoeKind::Cacophony && f.hp - d < f.max * [0.0, 0.1, 0.18, 0.28][c.rank(0)] { d = d.max(f.hp) }
+                }
+                _ => {}
+            }
+        }
+        if charge > 0.0 { self.fill(charge) }
+        self.hurt(i, d, strong, h.attack, h.slot, crew);
+    }
+    /// Take health from a note, and settle up if that resolves it
+    fn hurt(&mut self, i: usize, d: f64, strong: bool, attack: Attack, slot: Option<usize>, crew: &Crew) {
+        let f = &mut self.foes[i];
+        let k = f.kind.spec();
         let before = f.hp;
         f.hp -= d;
         f.flash = 1.0;
         let (x, y, kind, fd, dead) = (f.x, f.y, f.kind, f.d, f.hp <= 0.0);
         if dead { f.dead = true }
-        if let Some(i) = h.slot { self.dealt[i] += d.min(before) }
-        self.emit(GameEvent::Hit { x, y, r: k.r, dmg: d, strong, attack: h.attack, slot: h.slot });
+        if let Some(i) = slot { self.dealt[i] += d.min(before) }
+        self.emit(GameEvent::Hit { x, y, r: k.r, dmg: d, strong, attack, slot });
         if dead {
             self.kills += 1;
             self.combo += 1;
             self.best = self.best.max(self.combo);
-            let pay = k.cost * self.pay_k * self.mult.sqrt() * if self.broken { 0.5 } else { 1.0 };
+            let fruit = slot.map_or(0.0, |s| harvest(crew, &self.lay, s));
+            let pay = k.cost * self.pay_k * self.mult.sqrt() * (1.0 + fruit) * if self.broken { 0.5 } else { 1.0 };
             self.earned += pay;
-            self.meter = (self.meter + k.cost * 1.15).min(100.0);
+            self.fill(k.cost * 1.15);
             self.emit(GameEvent::Kill { x, y, kind, pay });
             if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn(FoeKind::Stray, (fd + o).max(0.0)) } }
         }
+    }
+    /// Fill the chorus; a tuned gyroscope answers with perfect notes as it goes
+    fn fill(&mut self, v: f64) {
+        let was = self.meter;
+        self.meter = (self.meter + v).min(100.0);
+        if self.gyro[0] == 0 || self.broken { return }
+        self.filled += self.meter - was;
+        let every = [100.0, 25.0, 16.0, 10.0][self.gyro[0].min(3) as usize];
+        while self.filled >= every { self.filled -= every; self.release(if self.gyro[2] >= 2 { 2 } else { 1 }) }
+    }
+    fn release(&mut self, n: usize) { let from = self.due.iter().copied().fold(self.t, f64::max); for i in 0..n { self.due.push(from + 0.22 * (i + 1) as f64) } }
+    /// Perfect notes set out, run up the staff, and contest every malformed note they meet
+    fn duel(&mut self, crew: &Crew, step: f64, bl: f64) {
+        let t = self.t;
+        let out = self.due.iter().filter(|d| **d <= t).count();
+        self.due.retain(|d| *d > t);
+        for _ in 0..out {
+            if self.broken { break }
+            self.next_id += 1;
+            let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
+            let power = 48.0 * lvl_dmg(top) * self.mult * [1.0, 1.8, 3.2, 5.8][self.gyro[1].min(3) as usize];
+            let (x, y) = self.lay.at(1.0);
+            self.perfects.push(Perfect { id: self.next_id, d: 1.0, x, y, power, max: power });
+            self.emit(GameEvent::Perfect);
+        }
+        let mut ps = std::mem::take(&mut self.perfects);
+        for p in &mut ps {
+            let was = p.d;
+            p.d -= step;
+            (p.x, p.y) = self.lay.at(p.d);
+            while p.power > 0.0 {
+                // the first note in its way, nearest first
+                let Some(i) = (0..self.foes.len()).filter(|&i| { let f = &self.foes[i]; !f.dead && f.d <= was + 0.004 && f.d >= p.d - 0.012 }).max_by(|&a, &b| self.foes[a].d.total_cmp(&self.foes[b].d)) else { break };
+                let f = &mut self.foes[i];
+                let d = p.power.min(f.hp);
+                p.power -= d;
+                if self.gyro[2] > 0 { f.slow = f.slow.max(1.5 * bl.max(0.4)) }
+                let (x, y) = (f.x, f.y);
+                self.by_gyro += d;
+                self.hurt(i, d + 1e-9, false, Attack::Tap, None, crew);
+                self.emit(GameEvent::Clash { x, y, spent: p.power <= 0.0 });
+            }
+        }
+        ps.retain(|p| p.power > 0.0 && p.d > 0.0);
+        self.perfects = ps;
     }
     pub fn start_chorus(&mut self) -> bool {
         if self.meter < 100.0 || self.chorus > 0 { return false }
         self.meter = 0.0;
         self.chorus = 12;
+        if self.gyro[0] > 0 && self.gyro[2] >= 3 && !self.broken { self.release(5) }
         self.emit(GameEvent::Chorus);
         true
     }
@@ -437,10 +582,10 @@ impl Run {
         self.last_tap = t;
         let g = if d < 70.0 { 2 } else if d < 130.0 { 1 } else { 0 };
         if g > 0 {
-            self.meter = (self.meter + g as f64 * 1.5).min(100.0);
+            self.fill(g as f64 * 1.5);
             let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
             if let Some(f) = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)) {
-                self.hits.push(Hit { t: self.t + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap });
+                self.hits.push(Hit { t: self.t + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });
             }
         }
         g

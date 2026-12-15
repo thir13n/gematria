@@ -14,8 +14,8 @@ pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx:
 impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, pub crew: Crew, pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, heart: 1, crew: [None; SLOTS], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
+pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
 
 fn store() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
 impl Save {
@@ -27,7 +27,8 @@ impl Save {
         if s.un == 5 && s.ranks.get("techno").is_some_and(|r| r.best > 0) { s.un = 6 }
         if ![1, 2, 4, 8].contains(&s.set.speed) { s.set.speed = 1 }
         s.heart = s.heart.max(1);
-        for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1) }
+        for c in s.crew.iter_mut().flatten() { c.lvl = c.lvl.max(1); if c.tal.iter().any(|t| *t > 3) || c.tal.iter().map(|t| *t as u32).sum::<u32>() > c.points() { c.tal = [0; 3] } }
+        s.gyro = s.gyro.map(|g| g.min(3));
         s
     }
     pub fn store(&mut self) {

@@ -3,6 +3,7 @@ use crate::app::{app, fmt, hidden, mmss, now, own_song, window, App, Song, BAND_
 use crate::art::{build, PALETTES};
 use crate::save::{Save, Settings};
 use crate::sim::*;
+use crate::talents::{branches, gyro_cost, Branch, GYRO};
 use std::rc::Rc;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
@@ -10,7 +11,7 @@ use web_sys::*;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Results }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the gyroscope
-    pub shape: Option<Shape>, pub lvl: u32 }
+    pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
 
 // ---- small DOM helpers ----
 pub fn doc() -> Document { window().document().unwrap() }
@@ -104,6 +105,18 @@ const BANDS: [&str; 3] = ["bass", "mids", "treble"];
 fn cost_n(l: u32, n: u32) -> f64 { (0..n).map(|i| lvl_cost(l + i)).sum() }
 fn max_n(l: u32, gold: f64) -> u32 { let (mut n, mut c) = (0, 0.0); while n < 500 && c + lvl_cost(l + n) <= gold { c += lvl_cost(l + n); n += 1 } n }
 
+/// Three branches, each a button for its next rank. `price` is what the button says it costs; None when it cannot be taken.
+fn branch_cards(all: &[Branch; 3], have: [u8; 3], can: impl Fn(usize) -> bool, price: &str, locked: impl Fn(usize) -> Option<&'static str>) -> String {
+    all.iter().enumerate().map(|(i, b)| {
+        let k = have[i] as usize;
+        let pips: String = (0..3).map(|j| format!("<i{}></i>", if j < k { " class=\"on\"" } else { "" })).collect();
+        let now = if k > 0 { format!("<span class=\"now\">{}.</span>", b.ranks[k - 1]) } else { String::new() };
+        let next = if k == 3 { "<em>Complete</em>".into() } else if let Some(l) = locked(i) { format!("<em>{l}</em>") } else { format!("<span><em>Next:</em> {}.</span>", b.ranks[k]) };
+        let cost = if k == 3 || locked(i).is_some() { String::new() } else { format!("<small class=\"num\">{price}</small>") };
+        format!(r#"<button class="tal" data-a="tal" data-i="{i}" aria-label="{}, rank {k} of 3" {}><b>{}</b><span class="pips">{pips}</span>{now}{next}{cost}</button>"#, b.name, if can(i) && k < 3 && locked(i).is_none() { "" } else { "disabled" }, b.name)
+    }).collect()
+}
+
 impl App {
     fn show(&mut self, s: Sheet, html: &str) {
         let e: HtmlElement = el("sheet");
@@ -116,7 +129,8 @@ impl App {
             let (w, h, _) = fit_canvas(&c);
             let shape = c.get_attribute("data-p").and_then(|p| p.parse::<usize>().ok()).map(|i| Shape::ALL[i]);
             let lvl = c.get_attribute("data-l").and_then(|l| l.parse().ok()).unwrap_or(0);
-            self.ports.push(Port { ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, shape, lvl });
+            let tal = match s { Sheet::Slot(i) => self.sv.crew[i].map_or([0; 3], |c| c.tal), _ => [0; 3] };
+            self.ports.push(Port { tal, ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, shape, lvl });
         }
         let _ = e.class_list().add_1("on");
         let _ = el::<Element>("veil").class_list().add_1("on");
@@ -140,9 +154,19 @@ impl App {
         self.texts.remove("ub");
         self.texts.remove("sl");
         self.texts.remove("sd");
-        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div class="row" style="margin-top:10px"><button class="btn alt" data-a="swap">Swap shape<small>Keeps the level</small></button></div>"#,
+        self.texts.remove("tal");
+        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="swap">Swap shape<small>Keeps the level, resets talents</small></button></div>"#,
             k.name, c.id as usize, c.lvl, k.sub, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band]));
         self.refresh_prices();
+    }
+    /// Replace a block of buttons only when it has changed, keeping the keyboard where it was
+    fn fill(&mut self, id: &'static str, html: String) {
+        if self.texts.get(id) == Some(&html) { return }
+        let Some(row) = doc().get_element_by_id(id) else { return };
+        let at = doc().active_element().and_then(|f| (0..row.children().length()).find(|k| row.children().item(*k).as_ref() == Some(&f)));
+        row.set_inner_html(&html);
+        if let Some(e) = at.and_then(|k| row.children().item(k)) { let _ = e.unchecked_into::<HtmlElement>().focus(); }
+        self.texts.insert(id, html);
     }
     /// Keep prices and buttons current while a sheet is open
     pub fn refresh_prices(&mut self) {
@@ -156,33 +180,38 @@ impl App {
                 let note = if c.id == Shape::Tree { format!(", lends +{:.0}%", aura(c.lvl) * 100.0) } else if lent > 0.0 { format!(" (+{:.0}% from a Tree)", lent * 100.0) } else { String::new() };
                 self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * lvl_dmg(c.lvl) * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
                 let b = |n: u32, t: String| { let q = cost_n(c.lvl, n.max(1)); format!(r#"<button class="btn gold" data-a="up" data-n="{n}" {}>{t}<small class="num">{STAR}{}</small></button>"#, if n < 1 || q > gold { "disabled" } else { "" }, fmt(q)) };
+                let free = c.unspent();
+                let head = if c.points() == 0 { format!("First point at level {}", crate::talents::LEVELS_PER_POINT) } else if free > 0 { format!("{free} point{} to spend", if free == 1 { "" } else { "s" }) } else if c.points() == 9 { "All points spent".into() } else { format!("Next point at level {}", (c.points() + 1) * crate::talents::LEVELS_PER_POINT) };
+                let reset = if c.tal == [0; 3] { "" } else { r#"<button class="lnk" data-a="reset">Reset talents, free</button>"# };
+                self.fill("tal", format!(r#"<div class="th"><h3>Talents</h3><span{}>{head}</span></div>{}{reset}"#, if free > 0 { " class=\"hot\"" } else { "" }, branch_cards(branches(c.id), c.tal, |_| free > 0, "1 point", |_| None)));
                 let html = b(1, "+1 level".into()) + &b(10, "+10".into()) + &b(m, if m > 1 { format!("Max +{m}") } else { "Max".into() });
-                if self.texts.get("ub") != Some(&html) {
-                    let row: HtmlElement = el("ub");
-                    let at = doc().active_element().and_then(|f| (0..3).find(|k| row.children().item(*k).as_ref() == Some(&f)));
-                    row.set_inner_html(&html);
-                    if let Some(e) = at.and_then(|k| row.children().item(k)) { let _ = e.unchecked_into::<HtmlElement>().focus(); }
-                    self.texts.insert("ub", html);
-                }
+                self.fill("ub", html);
             }
             Some(Sheet::Hire { swap, .. }) => {
                 let ok = swap || self.sv.gold >= hire_cost(self.sv.hired());
                 let q = doc().query_selector_all("#sheet .who").unwrap();
                 for i in 0..q.length() { let _ = q.item(i).unwrap().unchecked_into::<Element>().toggle_attribute_with_force("disabled", !ok); }
             }
-            Some(Sheet::Gyro) => { let _ = el::<Element>("hb").toggle_attribute_with_force("disabled", self.sv.gold < heart_cost(self.sv.heart)); }
+            Some(Sheet::Gyro) => {
+                let _ = el::<Element>("hb").toggle_attribute_with_force("disabled", self.sv.gold < heart_cost(self.sv.heart));
+                let have = self.sv.gyro;
+                let cost = gyro_cost(have.iter().map(|g| *g as u32).sum());
+                let ok = self.sv.gold >= cost;
+                self.fill("tal", format!(r#"<div class="th"><h3>Tuning</h3><span>Perfect notes answer the malformed</span></div>{}"#, branch_cards(&GYRO, have, |_| ok, &format!("{STAR}{}", fmt(cost)), |i| (i > 0 && have[0] == 0).then_some("Opens with Perfect pitch"))));
+            }
             _ => {}
         }
     }
     fn hire_sheet(&mut self, slot: usize, swap: bool) {
         let c = hire_cost(self.sv.hired());
         let cards: String = Shape::ALL.iter().enumerate().map(|(i, s)| { let k = s.spec(); format!(r#"<button class="who" data-a="hire" data-id="{i}"><canvas data-p="{i}"></canvas><b>{}</b><em>{}</em>{}. Strong on {}.</button>"#, k.name, k.rhythm, k.what, BANDS[k.band]) }).collect();
-        let note = if swap { "The level stays.".into() } else if c > 0.0 { format!(r#"Costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each new circle costs more."#, fmt(c)) } else { "Your first shape is free.".into() };
+        let note = if swap { "The level stays. Talents start over.".into() } else if c > 0.0 { format!(r#"Costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each new circle costs more."#, fmt(c)) } else { "Your first shape is free.".into() };
         self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div><p>{note}</p><div class="crew">{cards}</div>"#, if swap { "Swap in" } else { "Draw which shape?" }));
         self.refresh_prices();
     }
     pub fn gyro_sheet(&mut self) {
-        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>The gyroscope</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>While it spins, the tone holds. Malformed notes that reach it knock it off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Fans</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div>"#,
+        self.texts.remove("tal");
+        self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>The gyroscope</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>While it spins, the tone holds. Malformed notes that reach it knock it off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Fans</dt><dd class="num">{}, damage ×{:.2}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
             20 + 6 * (self.sv.heart - 1), fmt(self.sv.fans), self.sv.mult(), fmt(heart_cost(self.sv.heart))));
         self.refresh_prices();
     }
@@ -207,8 +236,9 @@ impl App {
         let mut by: Vec<(Shape, f64)> = vec![];
         for (c, d) in self.sv.crew.iter().zip(r.dealt) { if let Some(c) = c { match by.iter_mut().find(|b| b.0 == c.id) { Some(b) => b.1 += d, None => by.push((c.id, d)) } } }
         by.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let top = by.first().map_or(1.0, |b| b.1.max(1.0));
-        let bars: String = by.iter().map(|(s, v)| format!(r#"<div>{}<i style="width:{:.1}%;background:{}"></i></div>"#, s.spec().name, v / top * 100.0, hex(s.spec().col))).collect();
+        let gy = r.by_gyro;
+        let top = by.first().map_or(1.0, |b| b.1.max(1.0)).max(gy);
+        let bars: String = by.iter().map(|(s, v)| format!(r#"<div>{}<i style="width:{:.1}%;background:{}"></i></div>"#, s.spec().name, v / top * 100.0, hex(s.spec().col))).chain((gy > 0.0).then(|| format!(r#"<div>Perfect notes<i style="width:{:.1}%;background:#ffcf5c"></i></div>"#, gy / top * 100.0))).collect();
         let (name, rank, earned, kills, best) = (esc(self.song.title()), r.rank, r.earned + self.bonus, r.kills, r.best);
         let cur = self.sv.rank(self.song.id).cur;
         let same = Rc::ptr_eq(&next, &self.song);
@@ -234,8 +264,8 @@ impl App {
         let set = range("music", "Music", s.music, 0, 100, 1, "") + &range("sfx", "Shape notes", s.sfx, 0, 100, 1, "Each shot plays a note built on the stage’s tone") + &range("sync", "Beat timing", s.sync, -250, 250, 10, "Raise it if Bluetooth sound arrives late") + &range("shake", "Screen shake", s.shake, 0, 100, 5, "")
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
-<h3>World tour</h3><p style="margin:4px 0 10px">Start over with your fans. You keep your open songs; starlight, levels, shapes and ranks reset. Each fan adds 4% damage.</p><div class="row"><button class="btn gold" data-a="tour" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape gains an orbiting point every 10 levels.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
+<h3>World tour</h3><p style="margin:4px 0 10px">Start over with your fans. You keep your open songs; starlight, levels, shapes, tuning and ranks reset. Each fan adds 4% damage.</p><div class="row"><button class="btn gold" data-a="tour" {}>{}</button></div>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune the gyroscope and it sends perfect notes up the staff as the chorus fills.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 fans needed") } else { format!("Go on tour: +{} fans", fmt(fans)) }));
     }
@@ -263,11 +293,42 @@ impl App {
                 self.hud();
                 self.save();
             },
+            "tal" => {
+                let i = num("data-i").min(2);
+                match self.sheet {
+                    Some(Sheet::Slot(s)) => {
+                        let Some(c) = &mut self.sv.crew[s] else { return };
+                        if c.unspent() == 0 || c.tal[i] >= 3 { return }
+                        c.tal[i] += 1;
+                        let tal = c.tal;
+                        if let Some(p) = self.ports.first_mut() { p.tal = tal }
+                        self.level_flash(s);
+                    }
+                    Some(Sheet::Gyro) => {
+                        let q = gyro_cost(self.sv.gyro.iter().map(|g| *g as u32).sum());
+                        if self.sv.gold < q || self.sv.gyro[i] >= 3 || (i > 0 && self.sv.gyro[0] == 0) { return }
+                        self.sv.gold -= q;
+                        self.sv.gyro[i] += 1;
+                        if let Some(r) = &mut self.run { r.gyro = self.sv.gyro }
+                    }
+                    _ => return,
+                }
+                self.bought();
+                self.hud();
+                self.refresh_prices();
+                self.save();
+            }
+            "reset" => if let Some(Sheet::Slot(s)) = self.sheet {
+                if let Some(c) = &mut self.sv.crew[s] { c.tal = [0; 3] }
+                if let Some(p) = self.ports.first_mut() { p.tal = [0; 3] }
+                self.refresh_prices();
+                self.save();
+            },
             "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.hire_sheet(i, true) },
             "hire" => if let Some(Sheet::Hire { slot, swap }) = self.sheet {
                 let id = Shape::ALL[num("data-id")];
-                if swap { if let Some(c) = &mut self.sv.crew[slot] { c.id = id } }
-                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower { id, lvl: 1 }) }
+                if swap { if let Some(c) = &mut self.sv.crew[slot] { if c.id != id { c.tal = [0; 3] } c.id = id } }
+                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower::new(id, 1)) }
                 self.level_flash(slot);
                 self.bought();
                 self.close();
@@ -288,7 +349,7 @@ impl App {
                 let s = &mut self.sv;
                 s.fans += fans_for(s.total);
                 s.tours += 1;
-                (s.gold, s.total, s.heart, s.crew) = (0.0, 0.0, 1, [None; SLOTS]);
+                (s.gold, s.total, s.heart, s.crew, s.gyro) = (0.0, 0.0, 1, [None; SLOTS], [0; 3]);
                 s.ranks.values_mut().for_each(|r| r.cur = 1);
                 let msg = format!("On tour with {} fans behind you.", fmt(s.fans));
                 self.save();

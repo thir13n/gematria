@@ -4,6 +4,7 @@
 //! Everything else talks to the browser and only builds for WebAssembly.
 pub mod analysis;
 pub mod sim;
+pub mod talents;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
@@ -36,8 +37,10 @@ mod entry {
                 "seek" => { a.audio.el.set_current_time(v * a.song.rate); a.est = v }
                 "gold" => a.sv.gold = v,
                 "open" => a.sv.un = v as usize,
-                "crew" => for (i, s) in Shape::ALL.iter().enumerate() { a.sv.crew[i] = Some(Tower { id: *s, lvl: [3, 12, 5, 24, 3, 2, 6, 4, 8][i] * v as u32 }) },
+                "crew" => for (i, s) in Shape::ALL.iter().enumerate() { a.sv.crew[i] = Some(Tower::new(*s, [3, 12, 5, 24, 3, 2, 6, 4, 8][i] * v as u32)) },
                 "play" => { let s = a.songs[v as usize].clone(); a.play(s, None) }
+                "talents" => for c in a.sv.crew.iter_mut().flatten() { c.tal = [v as u8; 3] },
+                "gyro" => { a.sv.gyro = [v as u8; 3]; if let Some(r) = &mut a.run { r.gyro = a.sv.gyro } }
                 "speed" => while a.sv.set.speed != v as u32 { a.next_speed() },
                 "hp" => if let Some(r) = &mut a.run { r.hp = v },
                 "boss" => if let Some(r) = &mut a.run { r.spawn(FoeKind::Cacophony, v) },

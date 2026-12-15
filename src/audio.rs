@@ -3,7 +3,7 @@ use crate::sim::Shape;
 use js_sys::Reflect;
 use web_sys::*;
 
-pub enum Cue { Shot(Shape), Tap, Leak, Buy, Chorus }
+pub enum Cue { Shot(Shape), Perfect, Clash, Tap, Leak, Buy, Chorus }
 pub struct Audio { pub el: HtmlAudioElement, ctx: Option<AudioContext>, music: Option<GainNode>, fx: Option<GainNode>, low: Option<BiquadFilterNode>, pub root: f64, pub scale: [f64; 5], voices: u32, last: i64, heard: f64 }
 
 const SILENCE: &str = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -99,6 +99,8 @@ impl Audio {
             Cue::Shot(Shape::Torus) => self.tone(Sine, n(0), 0.0, 0.05, 0.5, 0.4, Some(n(5))),
             Cue::Shot(Shape::Dodeca) => { self.tone(Triangle, n(5), 0.0, 0.003, 0.3, 0.26, Some(n(0))); self.tone(Square, n(10 + w), 0.0, 0.002, 0.05, 0.05, None) }
             Cue::Shot(Shape::Tree) => for (i, k) in [5, 7, 9].into_iter().enumerate() { self.tone(Sine, n(k), i as f64 * 0.03, 0.02, 0.35, 0.09, None) },
+            Cue::Perfect => { self.tone(Sine, n(10), 0.0, 0.01, 0.6, 0.2, None); self.tone(Sine, n(10) * 1.5, 0.02, 0.01, 0.6, 0.12, None); self.tone(Sine, n(15), 0.04, 0.01, 0.7, 0.1, None) }
+            Cue::Clash => self.tone(Sine, n(15), 0.0, 0.002, 0.25, 0.14, None),
             Cue::Tap => self.tone(Triangle, n(15), 0.0, 0.001, 0.08, 0.16, None),
             Cue::Leak => self.tone(Sine, 180.0, 0.0, 0.004, 0.3, 0.4, Some(60.0)),
             Cue::Buy => { self.tone(Triangle, n(10), 0.0, 0.002, 0.1, 0.16, None); self.tone(Triangle, n(12), 0.06, 0.002, 0.16, 0.16, None) }
