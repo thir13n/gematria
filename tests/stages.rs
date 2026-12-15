@@ -5,8 +5,8 @@ use std::{collections::HashMap, rc::Rc};
 const SONGS: [&str; 9] = ["dreaming", "sunflower", "decisive", "frozen", "cyber", "techno", "space", "gear", "scope"];
 fn maps() -> HashMap<String, BeatMap> { serde_json::from_str(include_str!("../assets/maps.json")).unwrap() }
 /// Each song's own map, as `app.rs` pairs them
-fn map_of(id: &str, wide: bool) -> Rc<Layout> { maps::build([0, 1, 2, 3, 4, 5, 9, 7, 8][SONGS.iter().position(|s| *s == id).unwrap()], wide) }
-fn crew(lvl: u32) -> Crew { let mut c: Crew = [None; SLOTS]; for (i, s) in Shape::ALL.iter().enumerate() { c[i] = Some(Tower::new(*s, lvl + i as u32)) } c }
+fn map_of(id: &str, wide: bool) -> Rc<Layout> { maps::build([0, 1, 2, 3, 4, 5, 9, 7, 8][SONGS.iter().position(|s| *s == id).unwrap()], wide, 0) }
+fn crew(lvl: u32) -> Crew { let mut c: Crew = [None; SLOTS]; for i in 0..SLOTS { c[i] = Some(Tower::new(Shape::ALL[i % 9], lvl + (i % 9) as u32)) } c }
 fn play(map: &BeatMap, lay: Rc<Layout>, crew: &Crew, step: f64) -> Run {
     let mut r = Run::new(RunConfig { map: Rc::new(map.clone()), layout: lay, rank: 3, base: 4.0, pay: 2.0, mult: 1.2, heart: 3, gyro: [0; 3] });
     let mut t = 0.0;
@@ -18,7 +18,7 @@ fn play(map: &BeatMap, lay: Rc<Layout>, crew: &Crew, step: f64) -> Run {
 fn every_stage_has_waves_a_boss_and_ends_before_the_song() {
     for id in SONGS {
         let m = &maps()[id];
-        let p = plan(m);
+        let p = plan(m, 0);
         assert!(p.waves.len() >= 4, "{id}");
         assert!(p.waves.iter().any(|w| w.boss), "{id} has no boss");
         assert!(p.spawns.iter().all(|s| m.beats[s.0 as usize] / 1000.0 < m.dur - 8.0), "{id} spawns too late");
@@ -44,32 +44,34 @@ fn the_same_song_plays_out_the_same_way() {
 }
 #[test]
 fn every_map_has_room_for_its_circles() {
-    for i in 0..maps::COUNT { for wide in [false, true] {
-        let lay = maps::build(i, wide);
+    for step in 0..=maps::TOP { for i in 0..maps::COUNT { for wide in [false, true] {
+        let lay = maps::build(i, wide, step);
+        let (near, eye, gap) = if step == 0 { (127.0, 244.0, 185.0) } else { (155.0, 262.0, 238.0) };
+        assert_eq!(lay.slots.len(), maps::circles(step));
+        assert_eq!(lay.slots.len() + lay.shut.len(), if step == 0 { 9 } else { 18 });
         for (n, s) in lay.slots.iter().enumerate() {
             let to_staff = lay.tracks.iter().flatten().map(|p| (p.x - s.0).hypot(p.y - s.1)).fold(f64::MAX, f64::min);
-            assert!(to_staff > 127.0, "map {i} wide {wide}: circle {n} is {to_staff:.0} from the staff");
+            assert!(to_staff > near, "step {step} map {i} wide {wide}: circle {n} is {to_staff:.0} from the staff");
             assert!(to_staff < 275.0, "map {i} wide {wide}: circle {n} cannot reach the staff, {to_staff:.0} away");
-            assert!((lay.heart.0 - s.0).hypot(lay.heart.1 - s.1) > 244.0, "map {i}: circle {n} crowds the Ophanim");
-            for (m, o) in lay.slots.iter().enumerate().skip(n + 1) { assert!((o.0 - s.0).hypot(o.1 - s.1) > 185.0, "map {i}: circles {n} and {m} touch") }
+            assert!((lay.heart.0 - s.0).hypot(lay.heart.1 - s.1) > eye, "map {i}: circle {n} crowds the Ophanim");
+            for (m, o) in lay.slots.iter().enumerate().skip(n + 1) { assert!((o.0 - s.0).hypot(o.1 - s.1) > gap, "map {i}: circles {n} and {m} touch") }
         }
         for t in &lay.tracks { let e = t.last().unwrap(); assert!((lay.heart.0 - e.x).hypot(lay.heart.1 - e.y) < 135.0, "map {i}: a track misses the Ophanim") }
-    } }
+    } } }
 }
 #[test]
 #[ignore = "prints how much staff the shapes can see on each map: cargo test ease -- --ignored --nocapture"]
-fn ease() {
+fn ease() { for step in 0..=maps::TOP {
     let m = &maps()["dreaming"];
-    let mut c = crew(10);
-    for (i, s) in Shape::ALL.iter().enumerate() { c[i] = Some(Tower::new(*s, 10)) }
+    let c: Crew = std::array::from_fn(|i| Some(Tower::new(Shape::ALL[i % 9], 10)));
     let d: Vec<f64> = (0..maps::COUNT).map(|i| [false, true].iter().map(|w| {
         // try the shapes in every rotation, so no map is judged on one arrangement; divide out the current setting
-        let lay = maps::build(i, *w);
-        (0..SLOTS).map(|k| { let mut c = c; c.rotate_left(k); let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 5000.0 / lay.ease, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] }); r.max_hp = 1e9; r.hp = 1e9; let mut t = 0.0; while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 } r.dealt.iter().sum::<f64>() }).sum::<f64>()
+        let lay = maps::build(i, *w, step);
+        (0..9).map(|k| { let mut c = c; c.rotate_left(k); let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 5000.0 / lay.ease, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] }); r.max_hp = 1e9; r.hp = 1e9; let mut t = 0.0; while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 } r.dealt.iter().sum::<f64>() }).sum::<f64>()
     }).sum::<f64>()).collect();
     let mean = d.iter().sum::<f64>() / d.len() as f64;
     println!("{:?}", d.iter().map(|v| (v / mean * 100.0).round() / 100.0).collect::<Vec<_>>());
-}
+} }
 #[test]
 fn the_analyser_finds_a_120_bpm_pulse_in_a() {
     let sr = RATE as usize;
@@ -89,9 +91,10 @@ fn a_tree_strengthens_its_neighbours() {
     let mut c: Crew = [None; SLOTS];
     c[0] = Some(Tower::new(Shape::Spiral, 5));
     assert_eq!(blessing(&c, &lay, 0), 0.0);
-    c[1] = Some(Tower::new(Shape::Tree, 6));
+    let by = (1..lay.slots.len()).min_by(|a, b| { let d = |i: usize| (lay.slots[i].0 - lay.slots[0].0).hypot(lay.slots[i].1 - lay.slots[0].1); d(*a).total_cmp(&d(*b)) }).unwrap();
+    c[by] = Some(Tower::new(Shape::Tree, 6));
     assert!((blessing(&c, &lay, 0) - 0.30).abs() < 1e-9);
-    assert_eq!(blessing(&c, &lay, 1), 0.0, "a tree does not strengthen itself");
+    assert_eq!(blessing(&c, &lay, by), 0.0, "a tree does not strengthen itself");
 }
 #[test]
 fn fast_forward_multiplies_the_waves_and_keeps_the_song() {
@@ -103,7 +106,7 @@ fn fast_forward_multiplies_the_waves_and_keeps_the_song() {
             while t < m.dur { if jump { r.pace([1, 2, 4, 8][(t / 7.0) as usize % 4]) } else { r.pace(speed) } r.advance(crew, t); r.events.clear(); t += 1.0 / 60.0 }
             r
         };
-        let n = plan(m).spawns.len() as u32;
+        let n = plan(m, 0).spawns.len() as u32;
         for k in [1, 2, 4, 8] {
             let r = go(k, &[None; SLOTS], false);
             assert_eq!(r.next_id, n * k, "{id} at {k}x");
@@ -182,4 +185,19 @@ fn talent_points_come_every_five_levels() {
     assert_eq!((t.points(), t.unspent()), (3, 1));
     t.lvl = 90;
     assert_eq!(t.points(), 9);
+}
+#[test]
+fn every_fifth_rank_is_a_step_up() {
+    for id in SONGS {
+        let m = &maps()[id];
+        let mut last = (0.0, 0);
+        for step in 0..9 {
+            let p = plan(m, step);
+            let (cost, bosses) = (p.spawns.iter().map(|s| s.1.spec().cost).sum::<f64>(), p.waves.iter().filter(|w| w.boss).count());
+            assert!(cost > last.0 && bosses >= last.1, "{id} step {step}: {cost} after {}", last.0);
+            last = (cost, bosses);
+        }
+    }
+    assert_eq!([1, 5, 6, 10, 11, 21, 26].map(maps::step), [0, 0, 1, 1, 2, 4, 5]);
+    assert!(maps::growth(5).is_none() && maps::growth(6).is_some() && maps::growth(7).is_none() && maps::growth(41).is_some());
 }

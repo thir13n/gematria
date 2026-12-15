@@ -1,5 +1,5 @@
 //! Progress, kept in this browser.
-use crate::sim::{fan_mult, Crew, SLOTS};
+use crate::sim::{fan_mult, Crew, Tower, SLOTS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,8 +14,11 @@ pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx:
 impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
+pub struct Save { pub gold: f64, pub total: f64, pub fans: f64, pub tours: u32, pub heart: u32, #[serde(deserialize_with = "any_size")] pub crew: Crew, pub gyro: [u8; 3], pub ranks: BTreeMap<String, Rank>, pub un: usize, pub rate: f64, pub last: f64, pub song: String, pub set: Settings }
 impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default() } } }
+
+/// Saves from when a stage had fewer circles still open
+fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
 
 fn store() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
 impl Save {

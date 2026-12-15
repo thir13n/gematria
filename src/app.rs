@@ -54,12 +54,22 @@ struct Cut { k: CutKind, t: f32, d: f32 }
 struct Pose { hit: f32, pop: f32, n: f32, spin: f32, aim: f32, to: f32 }
 
 /// A shape being carried from one circle to another, in world units
-pub struct Drag { pub from: usize, pub x: f32, pub y: f32, pub start: (f32, f32), pub moved: bool }
+pub struct Drag { pub from: usize, pub x: f32, pub y: f32, pub start: (f32, f32), /// on the screen
+    pub at: (f32, f32), pub moved: bool }
+
+/// A finger on open ground: `open` is the circle under it, or SLOTS for the Ophanim
+pub struct Pan { pub open: Option<usize>, pub start: (f32, f32), pub moved: bool }
+/// Where the stage is being looked at from: `z` is 1 with the whole map in view
+#[derive(Default)]
+pub struct Cam { pub z: f32, pub x: f32, pub y: f32, /// scale that fits the whole map, then the space it has to fit in
+    pub fit: f32, pub top: f32, pub room: f32, pub to: Option<(f32, f32, f32)> }
 
 pub struct App {
     pub gfx: Gfx, art: Art, pub audio: Audio, pub sv: Save, pub songs: Vec<Rc<Song>>, pub song: Rc<Song>, pub run: Option<Run>, credited: f64, pub bonus: f64,
     pub title: bool, pub playing: bool, pub ended: bool, pub paused: bool, silent: bool, pub est: f64, token: u32, url: Option<String>, cache: HashMap<&'static str, Blob>, pub wiped: bool,
-    pub lay: Rc<Layout>, lays: HashMap<(usize, bool), Rc<Layout>>, pub drag: Option<Drag>, pub moving: Option<usize>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, density: f32, slow: f32,
+    pub lay: Rc<Layout>, lays: HashMap<(usize, bool, u32), Rc<Layout>>, /// which step of its growth the stage is on
+    pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
+    pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
@@ -93,7 +103,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false), lays: HashMap::new(), drag: None, moving: None, slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -203,20 +213,72 @@ impl App {
         let w = window().inner_width().unwrap().as_f64().unwrap() as f32;
         let h = window().inner_height().unwrap().as_f64().unwrap() as f32;
         self.gfx.resize(w, h, (window().device_pixel_ratio() as f32).min(self.density));
-        let key = (self.pal, w / h > 1.05);
-        let lay = self.lays.entry(key).or_insert_with(|| maps::build(key.0, key.1)).clone();
+        let key = (self.pal, w / h > 1.05, self.step_no.min(maps::TOP));
+        let lay = self.lays.entry(key).or_insert_with(|| maps::build(key.0, key.1, key.2)).clone();
         // a drag survives a change of size or sharpness, but not a change of map
-        if !Rc::ptr_eq(&lay, &self.lay) { self.drag = None }
+        let fresh = !Rc::ptr_eq(&lay, &self.lay) || self.cam.z == 0.0;
+        if fresh { self.drag = None }
         self.lay = lay;
         if let Some(r) = &mut self.run { if Rc::ptr_eq(&r.map, &self.song.map) { r.lay = self.lay.clone() } }
         let height = |id: &str, d: f32| { let v = el::<HtmlElement>(id).offset_height() as f32; if v > 0.0 { v } else { d } };
         let (top, bot) = (height("top", 100.0), height("bar", 84.0));
         let room = h - top - bot + 14.0;
         let (lw, lh) = (self.lay.w as f32, self.lay.h as f32);
-        self.sc = (w / lw).min(room / lh);
-        self.ox = (w - lw * self.sc) / 2.0;
-        self.oy = top + (room - lh * self.sc) / 2.0 - 4.0;
+        (self.cam.fit, self.cam.top, self.cam.room) = ((w / lw).min(room / lh), top - 4.0, room);
+        if fresh { (self.cam.z, self.cam.x, self.cam.y, self.cam.to) = (1.0, lw / 2.0, lh / 2.0, None) }
+        self.look();
         self.timeline_bars();
+    }
+    /// The closest view: shapes a comfortable size under a thumb
+    pub fn near(&self) -> f32 { (0.75 / self.cam.fit).max(1.6) }
+    /// Settle the camera: never past the edges of the map, and centred on any side with room to spare
+    pub fn look(&mut self) {
+        let (w, lw, lh) = (self.gfx.w, self.lay.w as f32, self.lay.h as f32);
+        let far = self.near();
+        let c = &mut self.cam;
+        c.z = c.z.clamp(1.0, far);
+        let sc = c.fit * c.z;
+        let hold = |v: f32, size: f32, view: f32| { let half = view / sc / 2.0; if size <= half * 2.0 { size / 2.0 } else { v.clamp(half, size - half) } };
+        (c.x, c.y) = (hold(c.x, lw, w), hold(c.y, lh, c.room));
+        self.sc = sc;
+        self.ox = w / 2.0 - c.x * sc;
+        self.oy = c.top + c.room / 2.0 - c.y * sc;
+        ui::zoomed(c.z > 1.02);
+    }
+    /// Zoom by `k`, keeping whatever is under this point of the screen where it is
+    pub fn zoom_at(&mut self, k: f32, sx: f32, sy: f32) {
+        self.cam.to = None;
+        let (wx, wy) = ((sx - self.ox) / self.sc, (sy - self.oy) / self.sc);
+        self.cam.z = (self.cam.z * k).clamp(1.0, self.near());
+        let sc = self.cam.fit * self.cam.z;
+        self.cam.x = wx + (self.gfx.w / 2.0 - sx) / sc;
+        self.cam.y = wy + (self.cam.top + self.cam.room / 2.0 - sy) / sc;
+        self.look();
+    }
+    pub fn slew(&mut self, dx: f32, dy: f32) { self.cam.to = None; self.cam.x -= dx / self.sc; self.cam.y -= dy / self.sc; self.look() }
+    /// The whole map, or in close on the Ophanim
+    pub fn toggle_zoom(&mut self) {
+        let h = self.lay.heart;
+        let to = if self.cam.z > 1.02 { (1.0, self.lay.w as f32 / 2.0, self.lay.h as f32 / 2.0) } else { ((0.36 / self.cam.fit).max(1.5), h.0 as f32, h.1 as f32) };
+        self.cam.to = Some((to.0.max(1.0), to.1, to.2));
+    }
+    fn fly(&mut self, dt: f32) {
+        // carrying a shape to the edge of the screen brings the rest of the map along
+        if let Some((sx, sy)) = self.drag.as_ref().filter(|d| d.moved).map(|d| d.at) {
+            let push = |v: f32, lo: f32, hi: f32| if v < lo + 44.0 { 1.0 } else if v > hi - 44.0 { -1.0 } else { 0.0 };
+            let (px, py) = (push(sx, 0.0, self.gfx.w), push(sy, self.cam.top, self.cam.top + self.cam.room));
+            if self.cam.z > 1.02 && (px != 0.0 || py != 0.0) { self.slew(px * 520.0 * dt, py * 520.0 * dt) }
+            let at = ((sx - self.ox) / self.sc, (sy - self.oy) / self.sc);
+            if let Some(d) = &mut self.drag { (d.x, d.y) = at }
+        }
+        let Some((z, x, y)) = self.cam.to else { return };
+        let k = if self.sv.set.calm { 1.0 } else { 1.0 - (-dt * 11.0).exp() };
+        let c = &mut self.cam;
+        c.z *= (z / c.z).powf(k);
+        c.x += (x - c.x) * k;
+        c.y += (y - c.y) * k;
+        if (c.z / z - 1.0).abs() < 0.004 && (c.x - x).hypot(c.y - y) < 3.0 { (c.z, c.x, c.y, c.to) = (z, x, y, None) }
+        self.look();
     }
 
     // ---- a song begins and ends ----
@@ -242,6 +304,7 @@ impl App {
         el::<HtmlElement>("hud").set_hidden(false);
         let _ = el::<HtmlElement>("title").class_list().add_1("out");
         let rank = self.sv.rank(s.id).cur;
+        self.step_no = maps::step(rank);
         self.run = None;
         self.resize();
         let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base: s.base, pay: s.pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
@@ -301,18 +364,20 @@ impl App {
         let (win, rank, earned) = (!run.broken, run.rank, run.earned);
         let at = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song));
         let mut news = String::new();
+        let mut opened = false;
         let r = self.sv.rank(self.song.id);
         if win {
             r.best = r.best.max(rank);
+            news = maps::growth(rank + 1).unwrap_or_default().into();
             r.cur = rank + 1;
-            if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; news = format!("New stage open: {}", self.songs[self.sv.un].title()) }
+            if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; let n = format!("New stage open: {}.", self.songs[self.sv.un].title()); news = if news.is_empty() { n } else { format!("{news} {n}") }; opened = true }
             self.bonus = (earned * 0.25).round();
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
         } else { r.cur = rank.saturating_sub(1).max(1) }
         self.sv.rate = earned / run.clock.max(self.song.map.dur);
         self.save();
-        let next = match (win, at) { (true, Some(i)) => if news.is_empty() { self.songs[(i + 1) % (self.sv.un + 1)].clone() } else { self.songs[self.sv.un].clone() }, _ => self.song.clone() };
+        let next = match (win, at) { (true, Some(i)) => if !opened { self.songs[(i + 1) % (self.sv.un + 1)].clone() } else { self.songs[self.sv.un].clone() }, _ => self.song.clone() };
         self.results(win, next, &news);
     }
     pub fn resume(&mut self) { self.paused = false; self.last = now(); if !self.silent && self.playing { self.audio.play() } }
@@ -458,6 +523,7 @@ impl App {
             self.motes(GOLD, rgb(0x2ff3d0), t, dt, 0.3);
             self.gfx.flush(rgb(self.palette().g), 0.42, 0.0);
         } else {
+            self.fly(dt);
             self.stage(t, dt);
             if self.frames % 6 == 0 { self.hud() }
             if self.frames % 3 == 0 { self.timeline() }
@@ -492,11 +558,13 @@ impl App {
         let beat = pulse;
         let lay = self.lay.clone();
         let (w, h) = (self.gfx.w, self.gfx.h);
-        self.art.mandala(&mut self.gfx, pal, w, h, self.oy + lay.h as f32 * self.sc * 0.45, if calm { 0.0 } else { t }, if calm { 0.5 } else { pos / 32.0 }, 0.34 + 0.26 * e, if calm { 0.0 } else { pulse * e });
+        self.art.mandala(&mut self.gfx, pal, w, h, self.cam.top + self.cam.room * 0.48, if calm { 0.0 } else { t }, if calm { 0.5 } else { pos / 32.0 }, 0.34 + 0.26 * e, if calm { 0.0 } else { pulse * e });
         self.motes(pc, pd, t, dt, e);
         self.shake *= (-dt * 6.0).exp();
         let sh = if calm { 0.0 } else { self.shake * self.shake * 14.0 * self.sv.set.shake as f32 / 100.0 };
         let (ox, oy, sc) = (self.ox, self.oy, self.sc);
+        // seen from far off, shapes and notes are drawn a little larger than life
+        let big = (0.3 / sc).clamp(1.0, 1.32);
         self.gfx.push();
         self.gfx.translate(ox + (t * 61.0).sin() * sh, oy + (t * 47.0 + 1.0).sin() * sh);
         self.gfx.scale(sc, sc);
@@ -505,11 +573,14 @@ impl App {
         {
             let g = &mut self.gfx;
             // the figure the map was cut from, resting under the staff
-            if lay.under > 0.0 { g.push(); g.translate(lay.heart.0 as f32, lay.heart.1 as f32); self.art.put(g, pal.fig, lay.under as f32, 0.0, 2.2, pc.a(0.3 + 0.14 * pulse * e), 0.2); g.pop() }
+            if lay.under > 0.0 { g.push(); g.translate(lay.heart.0 as f32, lay.heart.1 as f32); self.art.put(g, pal.fig, lay.under as f32, 0.0, 3.0, pc.a(0.3 + 0.14 * pulse * e), 0.2); g.pop() }
+            // points as far apart as the eye allows, so short tracks cost no more than long ones
+            let gap = |p: &[TrackPoint]| (p[1].x - p[0].x).hypot(p[1].y - p[0].y).max(1.0);
+            let stride = |p: &[TrackPoint]| (14.0 / gap(p)).round().max(1.0) as usize;
             // every track runs on past its first point, off the edge of the screen
             let far = |p: &[TrackPoint], v: f32| { let (a, b) = (p[0], p[3]); let l = (b.x - a.x).hypot(b.y - a.y); let (ux, uy) = ((a.x - b.x) / l, (a.y - b.y) / l); ((a.x + ux * 1800.0) as f32 + a.nx as f32 * v, (a.y + uy * 1800.0) as f32 + a.ny as f32 * v) };
             let pt = |p: &[TrackPoint], i: usize, v: f32| (p[i].x as f32 + p[i].nx as f32 * v, p[i].y as f32 + p[i].ny as f32 * v);
-            let beds: Vec<Path> = lay.tracks.iter().map(|p| { let mut b = Path::new(); let f = far(p, 0.0); b.mv(f.0, f.1); for i in (0..p.len()).step_by(2) { let q = pt(p, i, 0.0); b.ln(q.0, q.1); } b }).collect();
+            let beds: Vec<Path> = lay.tracks.iter().map(|p| { let mut b = Path::new(); let f = far(p, 0.0); b.mv(f.0, f.1); for i in (0..p.len()).step_by(stride(p)).chain([p.len() - 1]) { let q = pt(p, i, 0.0); b.ln(q.0, q.1); } b }).collect();
             for b in &beds { g.stroke(b, 108.0, Col { a: 1.0, ..mix(rgb(pal.g), pc, 0.3 + 0.25 * pulse * e) }, 0.0) }
             for b in &beds { g.stroke(b, 101.0, rgb(0x06040d), 0.0) }
             let swing = if calm { 0.3 } else { (-ph * 3.4).exp() };
@@ -522,24 +593,27 @@ impl App {
                     let mut s = Path::new();
                     let q = far(p, o);
                     s.mv(q.0, q.1);
-                    for (i, q) in p.iter().enumerate() { let v = o + (i as f32 * fq - t * (7.0 + f * 2.4) * if calm { 0.25 } else { 1.0 }).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(p, i, v); s.ln(x, y); }
+                    let long = (gap(p) / 10.0) as f32;
+                    for i in (0..p.len()).step_by(stride(p)).chain([p.len() - 1]) { let q = &p[i]; let v = o + (i as f32 * long * fq - t * (7.0 + f * 2.4) * if calm { 0.25 } else { 1.0 }).sin() * amp * q.calm as f32 * (i as f32 / p.len() as f32 * PI).sin(); let (x, y) = pt(p, i, v); s.ln(x, y); }
                     g.stroke(&s, 3.4 + 1.8 * b * swing, if l % 2 == 1 { pd } else { pc }.a(if broken { 0.3 } else { 0.5 + 0.5 * b }), 0.6);
                 }
                 // bar lines of light run down the staff with the beat
-                if !broken && !calm { for k in 0..6 { let d = (pos / 24.0 + k as f32 / 6.0).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(p, i, -36.0), pt(p, i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
+                if !broken && !calm { let bars = (6.0 * lay.pace).round() as i32; for k in 0..bars { let d = (pos / (bars * 4) as f32 + k as f32 / bars as f32).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(p, i, -36.0), pt(p, i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
             }
         }
         if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = c.reach() as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
 
         // a Tree of Life is joined to every shape it strengthens
-        for (i, c) in self.sv.crew.iter().enumerate() {
+        for (i, c) in self.sv.crew.iter().enumerate().take(lay.slots.len()) {
             if !c.is_some_and(|c| c.id == Shape::Tree) { continue }
             let (x, y) = lay.slots[i];
-            for (j, o) in self.sv.crew.iter().enumerate() { let (a, b) = lay.slots[j]; if j != i && o.is_some() && (a - x).hypot(b - y) < c.map_or(0.0, |c| c.lends_to()) { let g = &mut self.gfx; let c = rgb(Shape::Tree.spec().col); g.seg(x as f32, y as f32, a as f32, b as f32, 3.0, c.a(0.35 + 0.3 * beat), 0.3); if !calm { let u = (pos / 2.0).fract(); g.disc((x + (a - x) * u as f64) as f32, (y + (b - y) * u as f64) as f32, 6.0, Col::WHITE.a(0.8 * (u * PI).sin())) } } }
+            for (j, o) in self.sv.crew.iter().enumerate().take(lay.slots.len()) { let (a, b) = lay.slots[j]; if j != i && o.is_some() && (a - x).hypot(b - y) < c.map_or(0.0, |c| c.lends_to()) { let g = &mut self.gfx; let c = rgb(Shape::Tree.spec().col); g.seg(x as f32, y as f32, a as f32, b as f32, 3.0, c.a(0.35 + 0.3 * beat), 0.3); if !calm { let u = (pos / 2.0).fract(); g.disc((x + (a - x) * u as f64) as f32, (y + (b - y) * u as f64) as f32, 6.0, Col::WHITE.a(0.8 * (u * PI).sin())) } } }
         }
         // towers
         let afford = self.sv.gold >= hire_cost(self.sv.hired());
-        for i in 0..SLOTS {
+        // circles still to come, as faint as a watermark
+        if !lay.shut.is_empty() { let g = &mut self.gfx; for s in &lay.shut { g.push(); g.translate(s.0 as f32, s.1 as f32); g.scale(big, big); dashes(g, 46.0, 10, 0.4, 0.0, 2.5, rgb(0x9a93b5).a(0.45)); g.pop() } }
+        for i in 0..lay.slots.len() {
             let (mut x, mut y) = (lay.slots[i].0 as f32, lay.slots[i].1 as f32);
             // a traded shape glides to its new circle
             let sl = &mut self.slide[i];
@@ -558,6 +632,7 @@ impl App {
             let g = &mut self.gfx;
             g.push();
             g.translate(x, y);
+            g.scale(big, big);
             if held { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, pd, true, 0.0) } else if let Some(c) = self.sv.crew[i] {
                 self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
@@ -571,10 +646,10 @@ impl App {
             g.pop();
         }
         // where a carried or moving shape may land
-        let over = self.drag.as_ref().filter(|d| d.moved).map(|d| (d.from, self.slot_at(d.x, d.y, 120.0)));
+        let over = self.drag.as_ref().filter(|d| d.moved).map(|d| (d.from, self.slot_at(d.x, d.y, 130.0f32.max(30.0 / self.sc))));
         if let Some(from) = over.map(|o| o.0).or(self.moving) {
             let g = &mut self.gfx;
-            for (i, s) in lay.slots.iter().enumerate() { if i == from { continue } let hot = over.is_some_and(|o| o.1 == Some(i)); g.push(); g.translate(s.0 as f32, s.1 as f32); dashes(g, if hot { 104.0 } else { 96.0 }, 14, 0.5, if calm { 0.0 } else { t * 0.5 }, if hot { 7.0 } else { 3.0 }, GOLD.a(if hot { 1.0 } else { 0.6 })); g.pop() }
+            for (i, s) in lay.slots.iter().enumerate() { if i == from { continue } let hot = over.is_some_and(|o| o.1 == Some(i)); g.push(); g.translate(s.0 as f32, s.1 as f32); g.scale(big, big); dashes(g, if hot { 104.0 } else { 96.0 }, 14, 0.5, if calm { 0.0 } else { t * 0.5 }, if hot { 7.0 } else { 3.0 }, GOLD.a(if hot { 1.0 } else { 0.6 })); g.pop() }
         }
         // the Ophanim, with its balance as a halo
         {
@@ -606,7 +681,7 @@ impl App {
         for f in order {
             let n = &lay.tracks[f.track.min(lay.tracks.len() - 1)][((f.d * TRACK_N as f64) as usize).min(TRACK_N)];
             let (x, y) = ((f.x + n.nx * f.off) as f32, (f.y + n.ny * f.off) as f32 - 6.0 * beat);
-            let z = (f.d as f32 / 0.02 + 0.2).min(1.0) * 1.12;
+            let z = (f.d as f32 / if lay.pace > 1.0 { 0.008 } else { 0.02 } + 0.2).min(1.0) * 1.12 * big;
             g.push();
             g.translate(x, y);
             g.scale(z, z);
@@ -614,15 +689,15 @@ impl App {
             g.pop();
             let k = f.kind.spec();
             if f.hp < f.max && k.cost > 2.0 {
-                let w = k.r as f32 * 2.1;
-                let yy = y - k.r as f32 * if f.kind == FoeKind::Cacophony { 2.1 } else { 2.0 };
+                let w = k.r as f32 * 2.1 * big;
+                let yy = y - k.r as f32 * big * if f.kind == FoeKind::Cacophony { 2.1 } else { 2.0 };
                 g.rect(x - w / 2.0 - 2.0, yy - 2.0, w + 4.0, 10.0, INK);
                 g.rect(x - w / 2.0, yy, w * (f.hp / f.max).max(0.0) as f32, 6.0, Col::WHITE);
             }
         }
         // the perfect ones, coming the other way
         for p in &run.perfects {
-            for j in 1..9 { let q = lay.at(p.track, (p.d + j as f64 * 0.007).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
+            for j in 1..9 { let q = lay.at(p.track, (p.d + j as f64 * 0.007 / lay.pace / lay.pace).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
             g.push();
             g.translate(p.x as f32, p.y as f32 - 4.0 * beat);
             self.art.perfect(g, GOLD, if calm { 0.0 } else { t }, (p.power / p.max) as f32);

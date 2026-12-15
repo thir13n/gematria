@@ -1,5 +1,5 @@
 //! Menus, the timeline and input.
-use crate::app::{app, fmt, Drag, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
+use crate::app::{app, fmt, Drag, Pan, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
 use crate::art::{build, PALETTES};
 use crate::save::{Save, Settings};
 use crate::sim::*;
@@ -20,6 +20,8 @@ pub fn text(id: &str, v: &str) { if let Some(e) = doc().get_element_by_id(id) { 
 pub fn css_var(k: &str, c: u32) { let _ = doc().document_element().unwrap().unchecked_into::<HtmlElement>().style().set_property(k, &format!("#{c:06x}")); }
 pub fn progress(v: f64) { let _ = el::<HtmlElement>("lb").style().set_property("transform", &format!("scaleX({v})")); }
 pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none()); if let Some(t) = t { text("lt", t); progress(0.0) } }
+/// Show on the button whether a tap zooms in or out
+pub fn zoomed(on: bool) { let b: Element = el("bZoom"); if b.class_list().contains("in") != on { let _ = b.class_list().toggle_with_force("in", on); let _ = b.set_attribute("aria-label", if on { "Show the whole map" } else { "Zoom in" }); } }
 pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
 pub fn speed(v: u32) { text("spd", &format!("{v}×")); let b: Element = el("bSpeed"); let _ = b.set_attribute("aria-label", &format!("Game speed {v} times. Tap to change")); let _ = b.class_list().toggle_with_force("fast", v > 1); }
 pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
@@ -219,7 +221,7 @@ impl App {
         let songs = self.songs.clone();
         let cards: String = songs.iter().enumerate().map(|(i, s)| {
             let locked = i > self.sv.un;
-            let line = if locked { format!("Clear {} to open", songs[i - 1].title()) } else { format!("Rank {} \u{b7} {} BPM \u{b7} {}", self.sv.rank(s.id).cur, s.map.bpm.round(), mmss(s.map.dur)) };
+            let line = if locked { format!("Clear {} to open", songs[i - 1].title()) } else { let rank = self.sv.rank(s.id).cur; format!("Rank {rank} \u{b7} Map {} \u{b7} {} BPM \u{b7} {}", crate::maps::step(rank).min(crate::maps::TOP) + 1, s.map.bpm.round(), mmss(s.map.dur)) };
             format!(r#"<button class="song" data-a="song" data-i="{i}" {} aria-current="{}"><canvas data-t="{i}"></canvas><span><b class="hz num" style="color:{}">{} Hz</b><b>{}</b><span class="sd">{}</span><span class="m num">{line}</span></span></button>"#,
                 if locked { "disabled" } else { "" }, !self.ended && Rc::ptr_eq(s, &self.song), hex(PALETTES[s.pal].c), s.hz, s.title(), s.said)
         }).collect();
@@ -265,7 +267,7 @@ impl App {
             + &check("chorus", "Auto chorus", s.chorus, "Saves it for a loud passage") + &check("next", "Auto next song", s.next, "") + &check("tune", "Retune my songs", s.tune, "Shifts your own files to the nearest tone") + &check("calm", "Reduce motion", s.calm, "Stops pulses, shake and flashes, at every speed");
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>Rebirth</h3><p style="margin:4px 0 10px">Let the geometry dissolve and begin again. Your followers and open songs stay with you; starlight, levels, shapes, tuning and ranks return to nothing. Each follower adds 4% damage.</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Every song has its own map. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>At 2×, 4× and 8× every wave comes that many times over. The song keeps its pace, and the stage lasts as long as it does.</li><li>Keys: Space taps, C starts the chorus, 1–9 open circles, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates. The waves thicken each time too.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>At 2×, 4× and 8× every wave comes that many times over. The song keeps its pace, and the stage lasts as long as it does.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses, S changes the speed.</li><li>Progress is saved in this browser only.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if fans < 5.0 { "disabled" } else { "" }, if fans < 5.0 { format!("{fans} of 5 followers needed") } else { format!("Be reborn: +{} followers", fmt(fans)) }));
     }
@@ -374,29 +376,50 @@ impl App {
         self.save();
     }
     fn world(&self, cx: f32, cy: f32) -> (f32, f32) { ((cx - self.ox) / self.sc, (cy - self.oy) / self.sc) }
-    /// A finger or button goes down. On a placed shape that may be a tap or the start of a drag, so wait and see.
-    fn press(&mut self, cx: f32, cy: f32) -> bool {
-        if self.title || self.sheet.is_some() || self.run.is_none() { return false }
+    /// A finger or button goes down. It may be a tap, the start of carrying a shape, or of moving the map, so wait and see.
+    fn press(&mut self, id: i32, cx: f32, cy: f32) -> bool {
+        if self.title || self.sheet.is_some() || self.run.is_none() { self.hands.clear(); return false }
+        self.hands.retain(|h| h.0 != id);
+        self.hands.push((id, cx, cy));
+        if self.hands.len() > 1 { (self.drag, self.pan) = (None, None); return true }
         let (x, y) = self.world(cx, cy);
         let hit = self.slot_at(x, y, (26.0 / self.sc).max(84.0));
-        if let Some(from) = self.moving.take() { if let Some(i) = hit { self.trade(from, i, None) } return false }
-        if let Some(i) = hit {
-            if self.sv.crew[i].is_none() { self.slot_sheet(i); return false }
-            self.drag = Some(Drag { from: i, x, y, start: (cx, cy), moved: false });
-            return true;
-        }
+        if let Some(from) = self.moving { if let Some(i) = hit { self.moving = None; self.trade(from, i, None); return false } }
+        self.cam.to = None;
         let h = self.lay.heart;
-        if (h.0 as f32 - x).hypot(h.1 as f32 - y) < 125.0 { self.gyro_sheet() } else { self.beat_tap(Some((x, y))) }
-        false
+        let open = if let Some(i) = hit {
+            if self.sv.crew[i].is_some() { self.drag = Some(Drag { from: i, x, y, start: (cx, cy), at: (cx, cy), moved: false }); return true }
+            Some(i)
+        } else if (h.0 as f32 - x).hypot(h.1 as f32 - y) < (26.0 / self.sc).max(150.0) { Some(SLOTS) } else { if self.moving.is_none() { self.beat_tap(Some((x, y))) } None };
+        self.pan = Some(Pan { open, start: (cx, cy), moved: false });
+        true
     }
-    fn carry(&mut self, cx: f32, cy: f32) {
+    fn carry(&mut self, id: i32, cx: f32, cy: f32) {
+        let Some(k) = self.hands.iter().position(|h| h.0 == id) else { return };
+        let was = (self.hands[k].1, self.hands[k].2);
+        (self.hands[k].1, self.hands[k].2) = (cx, cy);
+        if self.hands.len() == 2 {
+            // two fingers: the map follows the point between them and grows with the gap
+            let o = self.hands[1 - k];
+            let gap = |a: (f32, f32)| (a.0 - o.1).hypot(a.1 - o.2).max(12.0);
+            self.slew((cx - was.0) / 2.0, (cy - was.1) / 2.0);
+            return self.zoom_at(gap((cx, cy)) / gap(was), (cx + o.1) / 2.0, (cy + o.2) / 2.0);
+        }
         let at = self.world(cx, cy);
-        if let Some(d) = &mut self.drag { (d.x, d.y) = at; if (cx - d.start.0).hypot(cy - d.start.1) > 9.0 { d.moved = true } }
+        if let Some(d) = &mut self.drag { (d.x, d.y, d.at) = (at.0, at.1, (cx, cy)); if (cx - d.start.0).hypot(cy - d.start.1) > 9.0 { d.moved = true } }
+        let Some(p) = &mut self.pan else { return };
+        let first = !p.moved;
+        if (cx - p.start.0).hypot(cy - p.start.1) > 9.0 { p.moved = true }
+        if p.moved { let from = if first { p.start } else { was }; self.slew(cx - from.0, cy - from.1) }
     }
-    fn drop(&mut self) {
+    fn drop(&mut self, id: i32) {
+        self.hands.retain(|h| h.0 != id);
+        // one finger left after a pinch goes on moving the map
+        if let Some(h) = self.hands.first() { self.pan = Some(Pan { open: None, start: (h.1, h.2), moved: true }); return }
+        if let Some(p) = self.pan.take() { if !p.moved { match p.open { Some(SLOTS) => self.gyro_sheet(), Some(i) => self.slot_sheet(i), None => {} } } }
         let Some(d) = self.drag.take() else { return };
         if !d.moved { return self.slot_sheet(d.from) }
-        match self.slot_at(d.x, d.y, 120.0) {
+        match self.slot_at(d.x, d.y, 130.0f32.max(30.0 / self.sc)) {
             Some(i) if i != d.from => self.trade(d.from, i, Some((d.x, d.y))),
             _ => {}
         }
@@ -427,6 +450,12 @@ impl App {
             "c" | "C" => self.chorus_button(),
             "p" | "P" => self.pause_sheet(),
             "s" | "S" => self.next_speed(),
+            "z" | "Z" => self.toggle_zoom(),
+            "+" | "=" | "-" | "_" => { let (x, y) = (self.gfx.w / 2.0, self.cam.top + self.cam.room / 2.0); self.zoom_at(if k == "+" || k == "=" { 1.25 } else { 0.8 }, x, y) }
+            "ArrowLeft" => self.slew(70.0, 0.0),
+            "ArrowRight" => self.slew(-70.0, 0.0),
+            "ArrowUp" => self.slew(0.0, 70.0),
+            "ArrowDown" => self.slew(0.0, -70.0),
             _ => if let Ok(n @ 1..=9) = k.parse::<usize>() { if let Some(from) = self.moving.take() { self.trade(from, n - 1, None) } else { self.slot_sheet(n - 1) } },
         }
     }
@@ -454,6 +483,7 @@ pub fn bind() {
     click("start", |a| a.start());
     click("bSet", |a| a.setlist());
     click("bSpeed", |a| a.next_speed());
+    click("bZoom", |a| a.toggle_zoom());
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
     click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });
@@ -467,13 +497,18 @@ pub fn bind() {
         let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()).filter(|i| i.id() == "own") else { return };
         if let Some(f) = i.files().and_then(|f| f.get(0)) { wasm_bindgen_futures::spawn_local(own_song(f)) }
     });
-    on::<PointerEvent>(&el("cv"), "pointerdown", |e| if e.is_primary() {
+    on::<PointerEvent>(&el("cv"), "pointerdown", |e| {
         // keep following the finger even if it leaves the canvas
-        if app(|a| a.press(e.client_x() as f32, e.client_y() as f32)) == Some(true) { let _ = el::<Element>("cv").set_pointer_capture(e.pointer_id()); }
+        if app(|a| a.press(e.pointer_id(), e.client_x() as f32, e.client_y() as f32)) == Some(true) { let _ = el::<Element>("cv").set_pointer_capture(e.pointer_id()); }
     });
-    on::<PointerEvent>(&el("cv"), "pointermove", |e| if e.is_primary() { app(|a| a.carry(e.client_x() as f32, e.client_y() as f32)); });
-    on::<PointerEvent>(&el("cv"), "pointerup", |e| if e.is_primary() { app(|a| { a.carry(e.client_x() as f32, e.client_y() as f32); a.drop() }); });
-    on::<PointerEvent>(&el("cv"), "pointercancel", |_| { app(|a| a.drag = None); });
+    on::<PointerEvent>(&el("cv"), "pointermove", |e| { app(|a| a.carry(e.pointer_id(), e.client_x() as f32, e.client_y() as f32)); });
+    on::<PointerEvent>(&el("cv"), "pointerup", |e| { app(|a| { a.carry(e.pointer_id(), e.client_x() as f32, e.client_y() as f32); a.drop(e.pointer_id()) }); });
+    on::<PointerEvent>(&el("cv"), "pointercancel", |_| { app(|a| { a.hands.clear(); (a.drag, a.pan) = (None, None) }); });
+    on::<WheelEvent>(&el("cv"), "wheel", |e| {
+        e.prevent_default();
+        let d = e.delta_y() as f32 * if e.delta_mode() == 1 { 30.0 } else { 1.0 } * if e.ctrl_key() { 6.0 } else { 1.0 };
+        app(|a| if a.sheet.is_none() && !a.title { a.zoom_at((-d * 0.0016).clamp(-0.5, 0.5).exp(), e.client_x() as f32, e.client_y() as f32) });
+    });
     on::<KeyboardEvent>(&win, "keydown", |e| { app(|a| a.key(&e)); });
     on::<Event>(&win, "resize", |_| { app(|a| a.resize()); });
     on::<Event>(&win, "pagehide", |_| { app(|a| a.save()); });

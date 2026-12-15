@@ -70,12 +70,12 @@ impl Shape {
     }
 }
 
-pub const SLOTS: usize = 9;
+pub const SLOTS: usize = 18;
 /// How much a Tree of Life at this level adds to each neighbour's damage
 pub fn aura(l: u32) -> f64 { (0.24 + 0.01 * l as f64).min(0.75) }
 fn trees<'a>(crew: &'a Crew, lay: &'a Layout, slot: usize) -> impl Iterator<Item = &'a Tower> {
     let (x, y) = lay.slots[slot];
-    crew.iter().enumerate().filter_map(move |(j, c)| c.as_ref().filter(|c| j != slot && c.id == Shape::Tree && (lay.slots[j].0 - x).hypot(lay.slots[j].1 - y) < c.lends_to()))
+    crew.iter().enumerate().take(lay.slots.len()).filter_map(move |(j, c)| c.as_ref().filter(|c| j != slot && c.id == Shape::Tree && (lay.slots[j].0 - x).hypot(lay.slots[j].1 - y) < c.lends_to()))
 }
 /// The total damage lent to one circle by the trees around it
 pub fn blessing(crew: &Crew, lay: &Layout, slot: usize) -> f64 { trees(crew, lay, slot).map(|c| c.lends()).sum() }
@@ -85,7 +85,7 @@ const HOP: f64 = 0.11;
 const PERFECT_BEATS: f64 = 16.0;
 pub fn lvl_dmg(l: u32) -> f64 { (1.0 + 0.22 * (l as f64 - 1.0)) * 1.6f64.powi((l / 10) as i32) }
 pub fn lvl_cost(l: u32) -> f64 { (9.0 * 1.17f64.powi(l as i32 - 1)).ceil() }
-pub fn hire_cost(n: usize) -> f64 { if n == 0 { 0.0 } else { (15.0 * 2.75f64.powi(n as i32 - 1)).ceil() } }
+pub fn hire_cost(n: usize) -> f64 { if n == 0 { 0.0 } else { (15.0 * 2.75f64.powi(n.min(8) as i32 - 1) * 1.8f64.powi(n.saturating_sub(8) as i32)).ceil() } }
 pub fn heart_cost(l: u32) -> f64 { (60.0 * 1.9f64.powi(l as i32 - 1)).ceil() }
 pub fn fan_mult(f: f64) -> f64 { 1.0 + 0.04 * f }
 pub fn fans_for(total: f64) -> f64 { ((total / 25000.0).powf(0.45) * 4.0).floor() }
@@ -145,8 +145,9 @@ fn ranks(a: &[f64]) -> Vec<f64> {
 }
 fn argmax(v: [f64; 3]) -> usize { let mut k = 0; for i in 1..3 { if v[i] > v[k] { k = i } } k }
 
-/// Read the beat map into waves and a spawn list.
-pub fn plan(map: &BeatMap) -> Plan {
+/// Read the beat map into waves and a spawn list. Each `step` brings more notes, and every other one a further Cacophony.
+pub fn plan(map: &BeatMap, step: u32) -> Plan {
+    let thick = 1.0 + 0.15 * step.min(12) as f64;
     let n = map.e.len() as i64;
     let e: Vec<f64> = map.e.iter().map(|v| v / 99.0).collect();
     let bands = [ranks(&map.l), ranks(&map.m), ranks(&map.h)];
@@ -192,6 +193,12 @@ pub fn plan(map: &BeatMap) -> Plan {
     }
     if let Some(l) = loud { if drop.map_or(true, |d| l.abs_diff(d) > 1) { waves[l].boss = true } }
 
+    for _ in 0..step / 2 {
+        // the loudest passage that has none yet, and not the opening one
+        let Some(i) = waves.iter().filter(|w| !w.boss && w.i > 0 && t(w.from as i64) < map.dur - 32.0).max_by(|a, b| score(a).total_cmp(&score(b))).map(|w| w.i) else { break };
+        waves[i].boss = true;
+    }
+
     let mut spawns = vec![];
     let mut budget = 0.0;
     let mut want: Option<FoeKind> = None;
@@ -199,18 +206,20 @@ pub fn plan(map: &BeatMap) -> Plan {
         if w.boss { spawns.push((w.from as f64 + 2.0, FoeKind::Cacophony)) }
         for b in w.from + if w.i > 0 { 3 } else { 4 }..w.to {
             let v = e[b];
-            budget = f64::min(budget + 0.3 + 1.25 * v.powf(1.35), 9.0);
+            budget = f64::min(budget + (0.3 + 1.25 * v.powf(1.35)) * thick, 9.0);
             // the strongest band picks the note; heavy ones wait until the music has paid for them
             let kind = *want.get_or_insert_with(|| {
                 let k = argmax([bands[0][b], bands[1][b] * 0.97, bands[2][b] * 0.96]);
                 if v < 0.22 || rng.next() < 0.34 { FoeKind::Stray } else { [FoeKind::Flat, FoeKind::Discord, FoeKind::Sharp][if rng.next() < 0.75 { k } else { w.band }] }
             });
             let cost = kind.spec().cost;
-            for c in 0..2 {
+            // once the waves are thick, three can share a beat
+            let most = if step > 3 { 3 } else { 2 };
+            for c in 0..most {
                 if budget < cost { break }
-                spawns.push((b as f64 + c as f64 * 0.5, kind));
+                spawns.push((b as f64 + c as f64 / most as f64, kind));
                 budget -= cost;
-                if matches!(kind, FoeKind::Flat | FoeKind::Discord) || c == 1 || budget < cost { want = None; break }
+                if matches!(kind, FoeKind::Flat | FoeKind::Discord) || c == most - 1 || budget < cost { want = None; break }
             }
         }
     }
@@ -223,9 +232,11 @@ pub fn plan(map: &BeatMap) -> Plan {
 #[derive(Clone, Copy, Debug)]
 pub struct TrackPoint { pub x: f64, pub y: f64, pub nx: f64, pub ny: f64, /// 1 on the straights, easing to .22 in the turns
     pub calm: f64 }
-pub struct Layout { pub w: f64, pub h: f64, pub tracks: Vec<Vec<TrackPoint>>, pub slots: [(f64, f64); SLOTS], pub heart: (f64, f64), /// radius of the figure drawn beneath the staff, 0 for none
-    pub under: f64, pub ease: f64 }
-pub const TRACK_N: usize = 320;
+pub struct Layout { pub w: f64, pub h: f64, pub tracks: Vec<Vec<TrackPoint>>, /// open circles, then the ones still to come
+    pub slots: Vec<(f64, f64)>, pub shut: Vec<(f64, f64)>, pub heart: (f64, f64), /// radius of the figure drawn beneath the staff, 0 for none
+    pub under: f64, pub ease: f64, /// how many times longer the staff takes to walk than on a small map
+    pub pace: f64 }
+pub const TRACK_N: usize = 640;
 
 impl Layout {
     pub fn at(&self, track: usize, d: f64) -> (f64, f64) {
@@ -236,7 +247,7 @@ impl Layout {
         (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u)
     }
     /// Points may be given round any centre; the world is cut to fit them
-    pub fn new(tracks: Vec<Vec<(f64, f64)>>, slots: [(f64, f64); SLOTS], heart: (f64, f64), under: f64, ease: f64) -> Rc<Self> {
+    pub fn new(tracks: Vec<Vec<(f64, f64)>>, slots: Vec<(f64, f64)>, open: usize, heart: (f64, f64), under: f64, ease: f64, pace: f64) -> Rc<Self> {
         let mut tracks: Vec<Vec<TrackPoint>> = tracks.iter().map(|t| Self::track(t)).collect();
         let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         let mut grow = |x: f64, y: f64, side: f64, below: f64| { b = (b.0.min(x - side), b.1.min(y - side), b.2.max(x + side), b.3.max(y + below)) };
@@ -245,7 +256,15 @@ impl Layout {
         grow(heart.0, heart.1, 162.0, 162.0);
         for p in tracks.iter_mut().flatten() { p.x -= b.0; p.y -= b.1 }
         let mv = |p: (f64, f64)| (p.0 - b.0, p.1 - b.1);
-        Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots: slots.map(mv), heart: mv(heart), under, ease })
+        let mut slots: Vec<(f64, f64)> = slots.into_iter().map(mv).collect();
+        // where some are still shut, the circles that see the most staff open first
+        if slots.len() > 9 {
+        let mut seen: Vec<(i64, (f64, f64))> = slots.iter().map(|s| (-(tracks.iter().map(|t| t.iter().filter(|p| (p.x - s.0).hypot(p.y - s.1) < 290.0).count() as f64 / tracks.len() as f64).sum::<f64>().round() as i64), *s)).collect();
+        seen.sort_by_key(|s| s.0);
+        for (s, v) in slots.iter_mut().zip(seen) { *s = v.1 }
+        }
+        let shut = slots.split_off(open.min(slots.len()));
+        Rc::new(Self { w: b.2 - b.0, h: b.3 - b.1, tracks, slots, shut, heart: mv(heart), under, ease, pace })
     }
     fn track(t: &[(f64, f64)]) -> Vec<TrackPoint> {
         let walk = |p: &[(f64, f64)], n: usize| -> Vec<(f64, f64)> {
@@ -275,10 +294,13 @@ impl Layout {
             pts[i].nx = -(b.y - a.y) / n;
             pts[i].ny = (b.x - a.x) / n;
         }
+        // a bend is judged over the same stretch of staff however long the track is
+        let gap = (pts[1].x - pts[0].x).hypot(pts[1].y - pts[0].y).max(1.0);
+        let near = (90.0 / gap).round().max(2.0) as i64;
         for i in 0..=TRACK_N as i64 {
             let g = |k: i64| pts[(i + k).clamp(0, TRACK_N as i64) as usize];
-            let c = (-9..=9).filter(|&k| { let (a, b) = (g(k), g(k + 1)); (a.nx * b.ny - a.ny * b.nx).abs() > 0.01 }).count();
-            pts[i as usize].calm = 1.0 - 0.78 * (c as f64 / 9.0).min(1.0);
+            let c = (-near..=near).filter(|&k| { let (a, b) = (g(k), g(k + 1)); (a.nx * b.ny - a.ny * b.nx).abs() > 0.001 * gap }).count();
+            pts[i as usize].calm = 1.0 - 0.78 * (c as f64 / near as f64).min(1.0);
         }
         pts
     }
@@ -317,7 +339,7 @@ pub struct Run {
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
-        Self { plan: plan(&c.map), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * 1.5f64.powi(c.rank as i32 - 1), lay: c.layout, pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
+        Self { plan: plan(&c.map, crate::maps::step(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * 1.5f64.powi(c.rank as i32 - 1), lay: c.layout, pay_k: c.pay * 1.45f64.powi(c.rank as i32 - 1),
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
@@ -386,7 +408,7 @@ impl Run {
             f.slow = (f.slow - dt).max(0.0);
             f.flash = (f.flash - dt * 6.0).max(0.0);
             f.hold = (f.hold - dt).max(0.0);
-            f.d += dt / (f.kind.spec().beats * bl) * pulse * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
+            f.d += dt / (f.kind.spec().beats * lay.pace * bl) * pulse * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
             (f.x, f.y) = lay.at(f.track, f.d);
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
         }
@@ -397,7 +419,7 @@ impl Run {
             self.emit(GameEvent::Leak);
             if self.hp <= 0.0 { self.hp = 0.0; self.broken = true; self.emit(GameEvent::Broken) }
         }
-        self.duel(crew, dt / (PERFECT_BEATS * bl), bl);
+        self.duel(crew, dt / (PERFECT_BEATS * lay.pace * bl), bl);
         while self.step < st { self.step += 1; if self.step >= 0 { self.play(crew, (at * 4.0).floor() as i64) } }
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hits).into_iter().partition(|h| h.t <= self.clock);
         self.hits = rest;
@@ -412,7 +434,7 @@ impl Run {
             if self.auto_chorus && self.meter >= 100.0 && self.chorus == 0 && (e > 0.6 || self.foes.len() > 9) { self.start_chorus(); }
         }
         let bl = (self.map.beats[self.bi + 1] - self.map.beats[self.bi]) / 1000.0;
-        for (i, c) in crew.iter().enumerate() {
+        for (i, c) in crew.iter().enumerate().take(self.lay.slots.len()) {
             let Some(c) = c else { continue };
             let k = c.id.spec();
             let heard = if c.id == Shape::Metatron { e + [0.0, 0.18, 0.36, 1.0][c.rank(0)] } else { e };
@@ -501,7 +523,7 @@ impl Run {
                 Shape::Torus => {
                     for &j in &near { let f = &self.foes[j]; hit(f, 1.0, 0.05 + (f.x - sx).hypot(f.y - sy) / 1600.0) }
                     // heavy notes are harder to move
-                    for &j in &near { let f = &mut self.foes[j]; let w = (f.kind.spec().cost + 1.0).sqrt(); f.d = (f.d - 0.05 * [1.0, 1.5, 2.0, 2.8][c.rank(0)] / w).max(0.006); f.hold = f.hold.max([0.0, 0.7, 1.2, 1.8][c.rank(1)] / w) }
+                    for &j in &near { let f = &mut self.foes[j]; let w = (f.kind.spec().cost + 1.0).sqrt(); f.d = (f.d - 0.05 / self.lay.pace * [1.0, 1.5, 2.0, 2.8][c.rank(0)] / w).max(0.006); f.hold = f.hold.max([0.0, 0.7, 1.2, 1.8][c.rank(1)] / w) }
                 }
                 Shape::Dodeca => {
                     hit(&target, 1.0, HOP);
@@ -555,7 +577,7 @@ impl Run {
             self.earned += pay;
             self.fill(k.cost * 1.15);
             self.emit(GameEvent::Kill { x, y, kind, pay });
-            if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn_on(FoeKind::Stray, (fd + o).max(0.0), track) } }
+            if kind == FoeKind::Discord { for o in [-0.012, 0.012] { self.spawn_on(FoeKind::Stray, (fd + o / self.lay.pace).max(0.0), track) } }
         }
     }
     /// Fill the chorus; a tuned Ophanim answers with perfect notes as it goes

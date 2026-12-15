@@ -15,7 +15,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 
 | Path | What it is |
 | --- | --- |
-| `src/maps.rs` | A map per song: staff paths and circles cut from its figure |
+| `src/maps.rs` | Maps per song: staff paths and circles cut from its figure, growing every 5 ranks (9, 12, 15, 18 circles, then further gates) |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
 | `src/gfx.rs` | WebGL2 renderer: one instanced stream, then bloom |

@@ -43,13 +43,14 @@ mod entry {
                 "talents" => for c in a.sv.crew.iter_mut().flatten() { c.tal = [v as u8; 3] },
                 "gyro" => { a.sv.gyro = [v as u8; 3]; if let Some(r) = &mut a.run { r.gyro = a.sv.gyro } }
                 "speed" => while a.sv.set.speed != v as u32 { a.next_speed() },
+                "rank" => { let id = a.song.id; a.sv.rank(id).cur = v as u32 }
                 "hp" => if let Some(r) = &mut a.run { r.hp = v },
                 "boss" => if let Some(r) = &mut a.run { r.spawn(FoeKind::Cacophony, v) },
                 "flats" => if let Some(r) = &mut a.run { for _ in 0..3 { r.spawn(FoeKind::Flat, v) } },
                 "chorus" => if let Some(r) = &mut a.run { r.meter = 100.0; r.start_chorus(); },
                 _ => {}
             }
-            if cmd == "slots" { return (0..crate::sim::SLOTS).map(|i| { let p = a.lay.slots[i]; format!("{:.0},{:.0},{}", p.0 as f32 * a.sc + a.ox, p.1 as f32 * a.sc + a.oy, a.sv.crew[i].map_or("-".into(), |c| format!("{:?}{}", c.id, c.lvl))) }).collect::<Vec<_>>().join(" ") }
+            if cmd == "slots" { return (0..a.lay.slots.len()).map(|i| { let p = a.lay.slots[i]; format!("{:.0},{:.0},{}", p.0 as f32 * a.sc + a.ox, p.1 as f32 * a.sc + a.oy, a.sv.crew[i].map_or("-".into(), |c| format!("{:?}{}", c.id, c.lvl))) }).collect::<Vec<_>>().join(" ") }
             if cmd == "clock" { let c = a.audio.el.current_time() / a.song.rate; let r = a.run.as_ref(); return format!("{:.3} {:.3} {:.3} {:.3} {} {}", c, a.est, r.map_or(0.0, |r| r.clock), a.audio.el.playback_rate() / a.song.rate, a.ended, r.map_or(0, |r| r.kills)) }
             let r = a.run.as_ref();
             format!("est {:.2} t {:.2} kills {} broken {} rank {} bpm {:.1} rate {:.3} gold {:.0} foes {}", a.est, r.map_or(0.0, |r| r.t), r.map_or(0, |r| r.kills), r.is_some_and(|r| r.broken), r.map_or(0, |r| r.rank), a.song.map.bpm, a.song.rate, a.sv.gold, r.map_or(0, |r| r.foes.len()))
