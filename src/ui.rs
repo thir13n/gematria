@@ -172,7 +172,7 @@ impl App {
         self.texts.remove("sd");
         self.texts.remove("tal");
         let gift = self.lay.gift(i).map_or(String::new(), |g| format!(r#"<p class="gift" style="--g:{}"><b>{}</b> {}.</p>"#, hex(crate::poster::gift_col(g)), g.name(), g.what()));
-        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="move">Move<small>Or drag it on the stage</small></button><button class="btn alt" data-a="swap">Swap shape<small>Keeps level, not talents</small></button></div>"#,
+        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="move">Move<small>Or hold it on the stage</small></button><button class="btn alt" data-a="swap">Swap shape<small>Keeps level, not talents</small></button></div>"#,
             k.name, c.id as usize, c.lvl, k.sub, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band]));
         self.refresh_prices();
     }
@@ -411,7 +411,7 @@ impl App {
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>Account</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn alt" data-a="account">{}</button></div>
 {}
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Drag a shape onto another circle to trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Tap a shape to open it. Hold it to pick it up, then drag it to another circle, or let go and tap where it should go. Two shapes trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if self.cloud.signed_in() { format!("You play as <b>{}</b>.", esc(&self.cloud.meta.name)) } else { "Progress is only on this device. An account keeps it safe and takes it anywhere.".into() }, if self.cloud.signed_in() { "Your account" } else { "Sign in or create an account" },
             if self.song.week { r#"<h3>Weekly challenge</h3><div class="row"><button class="btn alt" data-a="home">Leave the challenge</button></div>"#.to_string() } else { format!(r#"<h3>Rebirth</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>"#,
@@ -537,19 +537,19 @@ impl App {
         self.save();
     }
     fn world(&self, cx: f32, cy: f32) -> (f32, f32) { ((cx - self.ox) / self.sc, (cy - self.oy) / self.sc) }
-    /// A finger or button goes down. It may be a tap, the start of carrying a shape, or of moving the map, so wait and see.
-    fn press(&mut self, id: i32, cx: f32, cy: f32) -> bool {
+    /// A finger or button goes down. Let go soon and it was a tap, which opens what is under it. Held, it picks a shape up.
+    /// It may be a tap, the start of carrying a shape, or of moving the map, so wait and see.
+    fn press(&mut self, id: i32, cx: f32, cy: f32, touch: bool) -> bool {
         if self.title || self.sheet.is_some() || self.run.is_none() { self.hands.clear(); return false }
         self.hands.retain(|h| h.0 != id);
         self.hands.push((id, cx, cy));
         if self.hands.len() > 1 { (self.drag, self.pan) = (None, None); return true }
         let (x, y) = self.world(cx, cy);
         let hit = self.slot_at(x, y, (26.0 / self.sc).max(84.0));
-        if let Some(from) = self.moving { if let Some(i) = hit { self.moving = None; self.trade(from, i, None); return false } }
         self.cam.to = None;
         let h = self.lay.heart;
         let open = if let Some(i) = hit {
-            if self.sv.crew[i].is_some() { self.drag = Some(Drag { from: i, x, y, start: (cx, cy), at: (cx, cy), moved: false }); return true }
+            if self.sv.crew[i].is_some() && self.moving.is_none() { self.drag = Some(Drag { from: i, x, y, start: (cx, cy), at: (cx, cy), moved: false, far: false, since: crate::app::now(), touch }); return true }
             Some(i)
         } else if (h.0 as f32 - x).hypot(h.1 as f32 - y) < (26.0 / self.sc).max(150.0) { Some(SLOTS) } else { if self.moving.is_none() { self.beat_tap(Some((x, y))) } None };
         self.pan = Some(Pan { open, start: (cx, cy), moved: false });
@@ -567,19 +567,28 @@ impl App {
             return self.zoom_at(gap((cx, cy)) / gap(was), (cx + o.1) / 2.0, (cy + o.2) / 2.0);
         }
         let at = self.world(cx, cy);
-        if let Some(d) = &mut self.drag { (d.x, d.y, d.at) = (at.0, at.1, (cx, cy)); if (cx - d.start.0).hypot(cy - d.start.1) > 9.0 { d.moved = true } }
+        if let Some(d) = &mut self.drag {
+            (d.x, d.y, d.at) = (at.0, at.1, (cx, cy));
+            if (cx - d.start.0).hypot(cy - d.start.1) > SLOP {
+                d.far = true;
+                // a finger that slides off before the shape is picked up is moving the map; a mouse has the wheel for that
+                if d.touch && !d.moved { self.pan = Some(Pan { open: None, start: d.start, moved: false }); self.drag = None } else { d.moved = true }
+            }
+        }
         let Some(p) = &mut self.pan else { return };
         let first = !p.moved;
-        if (cx - p.start.0).hypot(cy - p.start.1) > 9.0 { p.moved = true }
+        if (cx - p.start.0).hypot(cy - p.start.1) > SLOP { p.moved = true }
         if p.moved { let from = if first { p.start } else { was }; self.slew(cx - from.0, cy - from.1) }
     }
     fn drop(&mut self, id: i32) {
         self.hands.retain(|h| h.0 != id);
         // one finger left after a pinch goes on moving the map
         if let Some(h) = self.hands.first() { self.pan = Some(Pan { open: None, start: (h.1, h.2), moved: true }); return }
-        if let Some(p) = self.pan.take() { if !p.moved { match p.open { Some(SLOTS) => self.gyro_sheet(), Some(i) => self.slot_sheet(i), None => {} } } }
+        if let Some(p) = self.pan.take() { if !p.moved { if let Some(from) = self.moving.take() { if let Some(i) = p.open.filter(|i| *i < SLOTS) { self.trade(from, i, None) } return } match p.open { Some(SLOTS) => self.gyro_sheet(), Some(i) => self.slot_sheet(i), None => {} } } }
         let Some(d) = self.drag.take() else { return };
         if !d.moved { return self.slot_sheet(d.from) }
+        // picked up and let go on the spot: the next circle tapped is where it goes
+        if !d.far { self.moving = Some(d.from); return self.toast("Tap the circle it should move to.") }
         match self.slot_at(d.x, d.y, 130.0f32.max(30.0 / self.sc)) {
             Some(i) if i != d.from => self.trade(d.from, i, Some((d.x, d.y))),
             _ => {}
@@ -643,8 +652,25 @@ fn on<E: JsCast + 'static>(t: &EventTarget, name: &str, f: impl FnMut(E) + 'stat
     let _ = t.add_event_listener_with_callback(name, c.as_ref().unchecked_ref());
     c.forget();
 }
+/// How far a press may wander, in screen pixels, and still be a tap
+const SLOP: f32 = 12.0;
+/// A tap on the stage opens a sheet as the finger lifts. The phone then sends a click to whatever is now under that
+/// spot, which is the sheet or the veil behind it, and would close it again. A click only counts where its press began.
+fn no_ghosts(win: &Window) {
+    let from = Rc::new(std::cell::Cell::new(false));
+    let f = from.clone();
+    let on_stage = |e: &Event| e.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.id() == "cv");
+    let down = Closure::<dyn FnMut(Event)>::new(move |e: Event| f.set(on_stage(&e)));
+    let click = Closure::<dyn FnMut(Event)>::new(move |e: Event| if from.take() && !on_stage(&e) { e.prevent_default(); e.stop_propagation() });
+    let _ = win.add_event_listener_with_callback_and_bool("pointerdown", down.as_ref().unchecked_ref(), true);
+    let _ = win.add_event_listener_with_callback_and_bool("click", click.as_ref().unchecked_ref(), true);
+    down.forget();
+    click.forget();
+}
 pub fn bind() {
     let win = window();
+    no_ghosts(&win);
+    on::<Event>(&el("cv"), "contextmenu", |e| e.prevent_default());
     let click = |id: &str, f: fn(&mut App)| on::<Event>(&el(id), "click", move |_| { app(f); });
     click("start", |a| a.start());
     click("bSet", |a| a.setlist());
@@ -669,7 +695,7 @@ pub fn bind() {
     });
     on::<PointerEvent>(&el("cv"), "pointerdown", |e| {
         // keep following the finger even if it leaves the canvas
-        if app(|a| a.press(e.pointer_id(), e.client_x() as f32, e.client_y() as f32)) == Some(true) { let _ = el::<Element>("cv").set_pointer_capture(e.pointer_id()); }
+        if app(|a| a.press(e.pointer_id(), e.client_x() as f32, e.client_y() as f32, e.pointer_type() != "mouse")) == Some(true) { let _ = el::<Element>("cv").set_pointer_capture(e.pointer_id()); }
     });
     on::<PointerEvent>(&el("cv"), "pointermove", |e| { app(|a| a.carry(e.pointer_id(), e.client_x() as f32, e.client_y() as f32)); });
     on::<PointerEvent>(&el("cv"), "pointerup", |e| { app(|a| { a.carry(e.pointer_id(), e.client_x() as f32, e.client_y() as f32); a.drop(e.pointer_id()) }); });

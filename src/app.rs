@@ -64,7 +64,12 @@ struct Pose { hit: f32, pop: f32, n: f32, spin: f32, aim: f32, to: f32 }
 
 /// A shape being carried from one circle to another, in world units
 pub struct Drag { pub from: usize, pub x: f32, pub y: f32, pub start: (f32, f32), /// on the screen
-    pub at: (f32, f32), pub moved: bool }
+    pub at: (f32, f32), /// off its circle and in the hand
+    pub moved: bool, /// it has left where it was picked up
+    pub far: bool, /// when the press began, and whether it was a finger
+    pub since: f64, pub touch: bool }
+/// Seconds a press lasts before it picks the shape up
+pub const HOLD: f64 = 0.4;
 
 /// A finger on open ground: `open` is the circle under it, or SLOTS for the Ophanim
 pub struct Pan { pub open: Option<usize>, pub start: (f32, f32), pub moved: bool }
@@ -604,6 +609,17 @@ impl App {
     pub fn blip(&mut self) { self.cue(Cue::Tap, -2) }
 
     // ---- one frame ----
+    /// A press that has lasted picks the shape up, ready to be dragged, or let go and sent to a circle with a tap
+    fn hold(&mut self) {
+        let Some(d) = self.drag.as_mut().filter(|d| !d.moved && now() - d.since >= HOLD) else { return };
+        d.moved = true;
+        let i = d.from;
+        self.moving = None;
+        self.level_flash(i);
+        // a short buzz, where the phone has one
+        let nav = js_sys::Reflect::get(&window(), &"navigator".into()).unwrap_or(JsValue::NULL);
+        if let Some(f) = js_sys::Reflect::get(&nav, &"vibrate".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) { let _ = f.call1(&nav, &15.into()); }
+    }
     pub fn frame(&mut self) {
         let n = now();
         let dt = (n - self.last).min(0.1);
@@ -615,6 +631,7 @@ impl App {
             self.slow = if dt > 0.024 { self.slow + dt as f32 } else { (self.slow - dt as f32 * 2.0).max(0.0) };
             if self.slow > 2.5 && self.density > 1.0 { self.density -= 0.25; self.slow = 0.0; self.resize() }
         }
+        self.hold();
         self.step(dt);
         self.events();
         self.chores(dt);
@@ -770,6 +787,8 @@ impl App {
         let over = self.drag.as_ref().filter(|d| d.moved).map(|d| (d.from, self.slot_at(d.x, d.y, 130.0f32.max(30.0 / self.sc))));
         if let Some(from) = over.map(|o| o.0).or(self.moving) {
             let g = &mut self.gfx;
+            // the one waiting to be sent somewhere wears a solid ring
+            if over.is_none() { let s = lay.slots[from]; let mut p = Path::new(); p.circ(0.0, 0.0, 100.0 + if calm { 0.0 } else { 4.0 * (t * 5.0).sin() }); g.push(); g.translate(s.0 as f32, s.1 as f32); g.scale(big, big); g.stroke(&p, 8.0, GOLD, 0.8); g.pop() }
             for (i, s) in lay.slots.iter().enumerate() { if i == from { continue } let hot = over.is_some_and(|o| o.1 == Some(i)); g.push(); g.translate(s.0 as f32, s.1 as f32); g.scale(big, big); dashes(g, if hot { 104.0 } else { 96.0 }, 14, 0.5, if calm { 0.0 } else { t * 0.5 }, if hot { 7.0 } else { 3.0 }, GOLD.a(if hot { 1.0 } else { 0.6 })); g.pop() }
         }
         // the Ophanim, with its balance as a halo
