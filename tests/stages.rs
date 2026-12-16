@@ -290,3 +290,9 @@ fn saves_settle_without_losing_anything() {
     // both went on
     assert_eq!(settle(&h(true, false, 9, 53), &t(12, false, 50)), Ask);
 }
+
+#[test]
+fn the_server_asks_for_the_same_terms_as_the_game() {
+    let date = |s: &str, key: &str| s.split(key).nth(1).unwrap().split('"').nth(1).unwrap().to_string();
+    assert_eq!(date(include_str!("../src/gate.rs"), "const VERSION"), date(include_str!("../worker/index.ts"), "const AGREED"));
+}

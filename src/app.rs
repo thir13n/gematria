@@ -85,7 +85,8 @@ pub struct App {
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
     pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, pub weeks: Vec<Rc<Song>>, /// what was set aside to play the challenge
     pub home: Option<Bag>, /// the account, and the server's name for the challenge run under way, and the board last shown
-    pub cloud: Cloud,
+    pub cloud: Cloud, /// both boxes ticked, and where to go once they are
+    pub agreed: bool, pub going: &'static str,
     pub run_id: Option<(u32, String)>, pub board: Option<Board>, /// looking at a map from the leaderboard
     pub peeking: bool, /// the seed, age and twist of the map being played, if it grew from its song
     pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
@@ -126,7 +127,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();

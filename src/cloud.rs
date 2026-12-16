@@ -103,6 +103,8 @@ fn check() {
 }
 
 impl App {
+    /// Keep a note with the account that its player ticked both boxes
+    pub fn cloud_agreed(&self) { if self.cloud.signed_in() && self.agreed { spawn_local(async { let _ = ask::<serde_json::Value>("agree", json!({ "agreed": crate::gate::VERSION })).await; }) } }
     pub fn cloud_boot(&mut self) { self.who(); if self.cloud.signed_in() { self.cloud.busy = true; self.cloud.last = js_sys::Date::now(); check() } }
     /// The line on the title screen
     fn who(&self) { crate::ui::text("who", &if self.cloud.signed_in() { format!("Playing as {}", self.cloud.meta.name) } else { "Sign in or create an account".into() }) }
@@ -115,7 +117,7 @@ impl App {
         self.toast("You have been signed out. Sign in to keep saving to your account.");
     }
     /// This is who is playing now
-    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; (m.id, m.name) = (s.id.clone(), s.name.clone()); m.store(); self.cloud.google = s.google; self.who() }
+    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; let was = m.name.clone(); (m.id, m.name) = (s.id.clone(), s.name.clone()); let new = m.name != was; m.store(); self.cloud.google = s.google; self.who(); if new { self.cloud_agreed() } }
     fn settle(&mut self, s: State) -> Verdict {
         let same = self.cloud.meta.id == s.id && self.cloud.meta.owned;
         let here = Here { same, blank: self.main(|sv| sv.blank()), rev: self.cloud.meta.rev, n: self.sv.n };
@@ -183,7 +185,7 @@ impl App {
         let field = |id: &str, l: &str, go: &str, more: &str| format!(r#"<label class="field" for="{id}">{l}<input type="text" id="{id}" data-go="{go}" autocapitalize="none" autocorrect="off" spellcheck="false" {more}></label>"#);
         let name = esc(&self.cloud.meta.name);
         let html = match v {
-            View::Join => format!(r#"<div class="hd"><h2>Your account</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn gold" id="gomake" data-acc data-a="acc-make">Create account</button></div><p class="fine">You confirm with Face ID, a fingerprint or your device’s PIN. There is no password and we never ask for an email. We store your username, progress and scores.</p><h3>Already have one?</h3><div class="row"><button class="btn alt" data-acc data-a="acc-in">Sign in</button><button class="btn alt" data-acc data-a="acc-lost">Use a recovery code</button></div>{}"#,
+            View::Join => format!(r#"<div class="hd"><h2>Your account</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn gold" id="gomake" data-acc data-a="acc-make">Create account</button></div><p class="fine">You confirm with Face ID, a fingerprint or your device’s PIN. There is no password and we never ask for an email. We store your username, progress and scores. Read the <a href="https://monstrdev.com/privacy" target="_blank" rel="noopener">privacy policy</a> and <a href="https://monstrdev.com/terms" target="_blank" rel="noopener">terms</a>.</p><h3>Already have one?</h3><div class="row"><button class="btn alt" data-acc data-a="acc-in">Sign in</button><button class="btn alt" data-acc data-a="acc-lost">Use a recovery code</button></div>{}"#,
                 if let Some(e) = &self.cloud.waiting { format!("Your score of <b>{}</b> is waiting. With an account it goes on the leaderboard, and your progress follows you to any device.", fmt(e.score)) } else { "Keep your progress on every device, and play for a place on the weekly leaderboard. What you have done so far comes with you.".into() },
                 field("uname", "Pick a username", "gomake", r#"maxlength="16" autocomplete="username" aria-describedby="anote""#), google_box("", "Linked a Google account? It can sign you in.")),
             View::Recover => format!(r#"<div class="hd"><h2>Use a recovery code</h2>{CLOSE}</div><p>This is the code you were given when you made your account.</p>{}{}{NOTE}<div class="row"><button class="btn gold" id="gorec" data-acc data-a="acc-recover">Sign in</button><button class="btn alt" data-acc data-a="account">Back</button></div>{}"#,
@@ -219,10 +221,11 @@ impl App {
         match what {
             "acc-lost" => self.account(View::Recover),
             "acc-make" => { let name = typed("uname"); run("Checking that name…", async move {
-                let o = ask::<serde_json::Value>("new", json!({ "name": name })).await.map_err(oops_here)?;
+                let o = ask::<serde_json::Value>("new", json!({ "name": name, "agreed": crate::gate::VERSION })).await.map_err(oops_here)?;
                 note("Waiting for your device…");
                 let mut k = passkey("make", o).await?;
                 k["device"] = device().into();
+                k["agreed"] = crate::gate::VERSION.into();
                 arrived(ask::<State>("make", k).await.map_err(oops)?).await;
                 Ok(())
             }) }
@@ -286,7 +289,7 @@ impl App {
             _ => {}
         }
     }
-    fn start_over(&mut self) { self.wiped = true; Save::erase(); let _ = window().location().reload(); }
+    fn start_over(&mut self) { self.wiped = true; Save::erase(); crate::gate::forget(); let _ = window().location().reload(); }
     /// Erase everything, the account's copy included
     pub fn wipe(&mut self) {
         if !self.cloud.signed_in() { return self.start_over() }

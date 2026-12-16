@@ -9,7 +9,7 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
 
@@ -512,6 +512,7 @@ impl App {
             "home" => self.home_song(),
             "poster" => self.week_poster(num("data-i")),
             "peek" => self.peek(num("data-i")),
+            "agree" => self.agree(),
             "account" => self.account_sheet(),
             a if a.starts_with("acc-") => self.account_action(a),
             "mapposter" => self.song_poster(),
@@ -634,7 +635,7 @@ impl App {
     fn busy_now(&self) -> bool { self.playing && !self.paused }
     fn leave_title(&mut self) { self.audio.unlock(self.sv.set.music, self.sv.set.sfx) }
     fn home_song(&mut self) { let s = self.songs.iter().find(|s| s.id == self.sv.song).unwrap_or(&self.songs[0]).clone(); self.play(s, None) }
-    fn start(&mut self) {
+    pub fn start(&mut self) {
         if !self.title { return }
         self.leave_title();
         let away = (js_sys::Date::now() - self.sv.last) / 1000.0;
@@ -672,14 +673,14 @@ pub fn bind() {
     no_ghosts(&win);
     on::<Event>(&el("cv"), "contextmenu", |e| e.prevent_default());
     let click = |id: &str, f: fn(&mut App)| on::<Event>(&el(id), "click", move |_| { app(f); });
-    click("start", |a| a.start());
+    click("start", |a| a.enter("start"));
     click("bSet", |a| a.setlist());
     click("bSpeed", |a| a.next_speed());
     click("sn", |a| a.name_tap());
     click("bZoom", |a| a.toggle_zoom());
     click("bReb", |a| a.rebirth_sheet());
-    click("week", |a| a.week_sheet());
-    click("who", |a| a.account_sheet());
+    click("week", |a| a.enter("week"));
+    click("who", |a| a.enter("who"));
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
     click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });

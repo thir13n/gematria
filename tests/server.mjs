@@ -9,6 +9,7 @@ let bad = 0, n = 0;
 const is = (what, got, want) => { n++; if (JSON.stringify(got) !== JSON.stringify(want)) { bad++; console.log('FAIL', what, 'got', JSON.stringify(got), 'wanted', JSON.stringify(want)) } };
 // a different address for each player, so the limits only bite where they are being tested
 let ip = 1;
+const AGREED = '2026-12-15';
 class Player {
   constructor() { this.device = randomUUID(); this.ip = `10.0.${ip >> 8}.${ip++ & 255}`; this.cookie = '' }
   async post(path, body = {}, more = {}) {
@@ -23,7 +24,7 @@ class Player {
   async make(challenge, { flags = 0x45, origin, host, type = 'webauthn.create' } = {}) {
     await this.key();
     const extra = Buffer.concat([Buffer.alloc(16), Buffer.from([0, 16]), this.id, Buffer.alloc(77)]);
-    return { id: enc(this.id), client: enc(this.client(type, challenge, origin)), auth: enc(this.data(flags, 0, extra, host)), spki: enc(await crypto.subtle.exportKey('spki', this.pair.publicKey)), alg: -7, device: this.device };
+    return { id: enc(this.id), client: enc(this.client(type, challenge, origin)), auth: enc(this.data(flags, 0, extra, host)), spki: enc(await crypto.subtle.exportKey('spki', this.pair.publicKey)), alg: -7, device: this.device, agreed: AGREED };
   }
   async use(challenge, { flags = 5, origin, host, count = 0, key = this.pair.privateKey, type = 'webauthn.get' } = {}) {
     const auth = this.data(flags, count, undefined, host), client = this.client(type, challenge, origin);
@@ -32,16 +33,17 @@ class Player {
     const body = Buffer.concat([der(raw.subarray(0, 32)), der(raw.subarray(32))]);
     return { id: enc(this.id), client: enc(client), auth: enc(auth), sig: enc(Buffer.concat([Buffer.from([0x30, body.length]), body])), device: this.device };
   }
-  async join(name) { const o = await this.post('new', { name }); if (o.status !== 200) return o; const r = await this.post('make', await this.make(o.challenge)); this.code = r.code; return r }
+  async join(name) { const o = await this.post('new', { agreed: AGREED, name }); if (o.status !== 200) return o; const r = await this.post('make', await this.make(o.challenge)); this.code = r.code; return r }
   async enter(how, change = {}) { const o = await this.post('in'); return this.post('enter', { ...(await this.use(o.challenge, how)), ...change }) }
 }
 const tail = Math.random().toString(36).slice(2, 7), N = s => `${s}_${tail}`;
 const a = new Player(), b = new Player();
 
 // ---- names ----
-for (const name of ['', 'ab', 'x'.repeat(17), 'has space', '<b>hi</b>', '12345', 'Gematria', 'ad_min', 'fuck_you', 'n1gger', 'Hitler88', null, 7]) is(`name ${name}`, (await a.post('new', { name })).status, 400);
+for (const name of ['', 'ab', 'x'.repeat(17), 'has space', '<b>hi</b>', '12345', 'Gematria', 'ad_min', 'fuck_you', 'n1gger', 'Hitler88', null, 7]) is(`name ${name}`, (await a.post('new', { agreed: AGREED, name })).status, 400);
 // ---- making an account ----
-let o = await a.post('new', { name: N('Ada') });
+for (const agreed of [undefined, true, '2020-01-01']) is(`not agreed: ${agreed}`, (await a.post('new', { name: N('Ada'), agreed })).status, 400);
+let o = await a.post('new', { agreed: AGREED, name: N('Ada') });
 is('options', [o.status, o.rp, o.user.name], [200, { id: HOST, name: 'Gematria' }, N('Ada')]);
 for (const [what, how] of [['another site', { origin: 'https://evil.example' }], ['another domain', { host: 'evil.example' }], ['nobody checked', { flags: 0x41 }], ['wrong kind', { type: 'webauthn.get' }]]) is(`make: ${what}`, (await a.post('make', await a.make(o.challenge, how))).status, 400);
 is('make: made-up challenge', (await a.post('make', await a.make(enc(crypto.getRandomValues(new Uint8Array(32)))))).status, 400);
@@ -51,7 +53,8 @@ let r = await a.post('make', good); a.code = r.code;
 is('made', [r.status, r.name, r.rev, r.save, /^([A-Z0-9]{5}-){3}[A-Z0-9]{5}$/.test(r.code)], [200, N('Ada'), 0, null, true]);
 is('cookie', ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/'].every(w => a.set.includes(w)) && a.set.startsWith('__Host-'), true);
 is('make: replayed', (await new Player().post('make', good)).status, 400);
-is('taken', (await b.post('new', { name: N('ADA').replace('_', '') })).status, 409);
+is('taken', (await b.post('new', { agreed: AGREED, name: N('ADA').replace('_', '') })).status, 409);
+is('make: not agreed', (await b.post('make', { ...good, agreed: undefined })).status, 400);
 is('joined', (await b.join(N('Bea'))).status, 200);
 // ---- signing in ----
 const a2 = Object.assign(new Player(), { id: a.id, pair: a.pair });
@@ -63,12 +66,13 @@ is('in: broken signature', (await x.enter({}, { sig: enc(Buffer.alloc(70, 48)) }
 is('in: no signature', (await x.enter({}, { sig: undefined })).status, 403);
 is('in: unknown key', (await x.enter({}, { id: enc(Buffer.alloc(16, 1)) })).status, 404);
 o = await x.post('in'); const once = await x.use(o.challenge); is('in: once', (await x.post('enter', once)).status, 200); is('in: replayed', (await new Player().post('enter', once)).status, 400);
-o = await x.post('new', { name: N('Cat') }); is('in: a challenge for something else', (await x.post('enter', await x.use(o.challenge))).status, 400);
+o = await x.post('new', { agreed: AGREED, name: N('Cat') }); is('in: a challenge for something else', (await x.post('enter', await x.use(o.challenge))).status, 400);
 is('in: counting up', (await x.enter({ count: 5 })).status, 200); is('in: a copied key', (await x.enter({ count: 5 })).status, 403); is('in: still counting', (await x.enter({ count: 6 })).status, 200);
 // ---- saves ----
 const S = v => ({ gold: v, crew: [] });
 const st = async p => { const s = await p.post('state', { device: p.device }); return [s.rev, s.mine, s.heard, s.save && JSON.parse(s.save).gold] };
 const keep = (p, n, base, v) => p.post('save', { device: p.device, n, base, save: S(v) });
+is('agree', [(await a.post('agree', { agreed: AGREED })).ok, (await a.post('agree', { agreed: 'x' })).status], [true, 400]);
 is('empty', await st(a), [0, false, 0, null]); is('save', (await keep(a, 3, 0, 10)).rev, 1); is('state', await st(a), [1, true, 3, 10]);
 is('seen from the other device', await st(a2), [1, false, 0, 10]); is('goes on from it', (await keep(a2, 1, 1, 20)).rev, 2);
 r = await keep(a, 4, 1, 11); is('conflict', [r.status, r.rev, JSON.parse(r.save).gold], [409, 2, 20]); is('nothing lost', await st(a), [2, false, 3, 20]);
@@ -77,7 +81,7 @@ for (const [what, m] of [['no save', { n: 1, base: 1 }], ['text', { n: 1, base: 
 is('too big', (await a.post('save', { device: a.device, n: 9, base: 4, save: { x: 'y'.repeat(61_000) } })).status, 413);
 is('apart', await st(b), [0, false, 0, null]);
 r = await a.post('erase', { device: a.device }); is('erased', [r.rev, await st(a)], [5, [5, true, 0, null]]);
-const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
+const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
 g.cookie = '__Host-gematria=' + enc(crypto.getRandomValues(new Uint8Array(32))); is('made-up cookie', (await g.post('state')).status, 401);
 // ---- who may ask ----
 is('another site', (await a.post('state', {}, { origin: 'https://evil.example' })).status, 403); is('no site', (await a.post('state', {}, { origin: '' })).status, 403);
@@ -88,7 +92,7 @@ r = await c.post('recover', { name: N('ada'), code: a.code.toLowerCase().replace
 is('others signed out', [(await a.post('state')).status, (await a2.post('state')).status], [401, 401]); is('used code', (await new Player().post('recover', { name: N('Ada'), code: a.code })).status, 403);
 o = await c.post('add'); is('add', (await c.post('added', await c.make(o.challenge))).ok, true); is('in with the new key', (await Object.assign(new Player(), { id: c.id, pair: c.pair }).enter()).name, N('Ada'));
 o = await c.post('add'); const stolen = await c.make(o.challenge); is("add to another's", (await b.post('added', stolen)).status, 400);
-is('rename: taken', (await c.post('name', { name: N('Bea') })).status, 409); is('rename: rude', (await c.post('name', { name: 'shithead' })).status, 400); is('rename', (await c.post('name', { name: N('Adie') })).name, N('Adie')); is('old name free', (await new Player().post('new', { name: N('Ada') })).status, 200);
+is('rename: taken', (await c.post('name', { name: N('Bea') })).status, 409); is('rename: rude', (await c.post('name', { name: 'shithead' })).status, 400); is('rename', (await c.post('name', { name: N('Adie') })).name, N('Adie')); is('old name free', (await new Player().post('new', { agreed: AGREED, name: N('Ada') })).status, 200);
 // ---- Google as a backup ----
 if ((await new Player().post('google')).client === 'test-client') {
   const rsa = () => crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);

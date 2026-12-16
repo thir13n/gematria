@@ -20,6 +20,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/weekly.rs` | The weekly challenge: calendar, songs, twists, scoring |
 | `src/board.rs`, `worker/board.ts` | The weekly leaderboard: the game's side and the server's |
 | `src/cloud.rs`, `src/sync.rs`, `worker/accounts.ts`, `worker/passkey.ts` | Accounts and progress that follows the player: passkeys, recovery codes, and which save wins when two devices differ |
+| `src/gate.rs` | The age and terms checkboxes everyone ticks before playing. The version date is here and in `worker/index.ts` |
 | `worker/index.ts` | The Cloudflare Worker: every `/api/` address |
 | `src/poster.rs` | A map as a picture to save or share |
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |

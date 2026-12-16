@@ -23,6 +23,7 @@ export class Accounts extends DurableObject {
       CREATE INDEX IF NOT EXISTS staying ON stays (person);
       CREATE TABLE IF NOT EXISTS asks (challenge TEXT PRIMARY KEY, what TEXT NOT NULL, person TEXT, name TEXT, until INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS saves (person TEXT PRIMARY KEY, rev INTEGER NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL, save TEXT);
+      CREATE TABLE IF NOT EXISTS agreed (person TEXT, version TEXT, at INTEGER NOT NULL, PRIMARY KEY (person, version)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS links (google TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS heard (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;`);
   }
@@ -56,6 +57,8 @@ export class Accounts extends DurableObject {
     this.sql.exec("INSERT INTO keys VALUES (?, ?, ?, ?, ?, ?)", key.id, id, key.spki, key.alg, key.count, Date.now());
     return true;
   }
+  /** They ticked both boxes: old enough, and has read this version of the terms and privacy policy */
+  agree(person: string, version: string) { this.sql.exec("INSERT OR IGNORE INTO agreed VALUES (?, ?, ?)", person, version, Date.now()) }
   addKey(person: string, key: Key) {
     if (this.key(key.id) || !this.one("SELECT id FROM people WHERE id = ?", person)) return false;
     if (this.one<{ n: number }>("SELECT COUNT(*) AS n FROM keys WHERE person = ?", person)!.n >= 20) return false;
@@ -102,7 +105,7 @@ export class Accounts extends DurableObject {
     return true;
   }
   remove(person: string) {
-    for (const t of ["keys", "stays", "saves", "heard", "links"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
+    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
     this.sql.exec("DELETE FROM people WHERE id = ?", person);
   }
 

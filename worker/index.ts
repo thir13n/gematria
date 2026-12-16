@@ -15,6 +15,8 @@ interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNam
 // tests/stages.rs checks these against the game.
 const SONGS = [[219, 22400], [197, 19000], [166, 13600], [131, 13000], [148, 14600], [164, 17100], [138, 15000], [123, 11300]];
 const FULL = 7;
+/** The date on the terms and privacy policy that players must have ticked. The same as in src/gate.rs. */
+const AGREED = "2026-12-15";
 const DAY = 86_400_000, HOUR = 3_600_000, MINUTE = 60_000;
 const weekOf = (ms: number) => Math.floor((ms / DAY - 4) / 7);
 
@@ -73,6 +75,7 @@ export default {
     switch (path) {
       // ---- accounts ----
       case "/api/new": {
+        if (m.agreed !== AGREED) return no("Reload the page, then confirm your age and the terms first.");
         const bad = wrong(m.name);
         if (bad) return no(bad);
         const name = m.name as string;
@@ -83,12 +86,14 @@ export default {
         return say(c.options);
       }
       case "/api/make": {
+        if (m.agreed !== AGREED) return no("Reload the page, then confirm your age and the terms first.");
         const k = await made(m, url);
         const a = k && await all.answer(k.challenge, "new");
         if (!k || !a?.person || !a.name) return no("That took too long or did not match. Please try again.");
         if (await slow("make", 20, HOUR)) return no("Too many new accounts from here. Try again in an hour.", 429);
         const code = newCode();
         if (!await all.create(a.person, a.name, k.key, await codeHash(code))) return no("That name was just taken. Try another.", 409);
+        await all.agree(a.person, AGREED);
         return enter(a.person, { code });
       }
       case "/api/in": {
@@ -135,7 +140,7 @@ export default {
         return say({ ok: true }, 200, stayFor("", 0));
       }
       // ---- for someone signed in ----
-      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": {
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": {
         if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
         switch (path) {
           case "/api/state": return say(await all.state(me.id, device));
@@ -159,6 +164,7 @@ export default {
             if (!k || a?.person !== me.id || !await all.addKey(me.id, k.key)) return no("That passkey could not be added. Please try again.");
             return say({ ok: true });
           }
+          case "/api/agree": { if (m.agreed !== AGREED) return no("bad version"); await all.agree(me.id, AGREED); return say({ ok: true }) }
           case "/api/google-off": { await all.unlink(me.id); return say({ ok: true }) }
           case "/api/code": {
             const code = newCode();
