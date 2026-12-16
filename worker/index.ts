@@ -170,7 +170,7 @@ export default {
           }
           case "/api/draw": {
             if (!int(m.tool, 0, 2) || !int(m.n, 1, 10)) return no("bad draw");
-            const r = await all.draw(me.id, m.tool, m.n);
+            const r = await all.draw(me.id, m.tool, m.n, m.stars === true);
             return r ? say(r) : no("Your collection is not ready yet. Try again in a moment.", 409);
           }
           case "/api/state": return say(await all.state(me.id, device));

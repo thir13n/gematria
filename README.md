@@ -13,7 +13,7 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 
 ## Shapes
 
-Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overtones pay for draws of five simple shapes. Shapes combine through grey, green, blue and purple into nine perfect forms, which are only ever made, never drawn. Each takes 80 to 85 grey shapes' worth. Levels belong to the circles on the map, not to the shapes. Starlight also comes in every second a song plays: the map's number times the rank. `tests/forms.rs` plays whole campaigns to keep the pace: plenty of losing, never stuck, and from the tenth map on the notes toughen exactly as fast as Rebirth strengthens a player, so long play neither runs away nor locks up.
+Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overtones pay for draws of five simple shapes. Shapes combine through grey, green, blue and purple into nine perfect forms, which are only ever made, never drawn. Each takes 80 to 85 grey shapes' worth. Starlight buys draws of shapes too, 5,000 each. Spare shapes sell for starlight, spare notes and gear for Overtones, always for less than they cost. Levels belong to the circles on the map, not to the shapes. Starlight also comes in every second a song plays: the map's number times the rank. `tests/forms.rs` plays whole campaigns to keep the pace: plenty of losing, never stuck, and from the tenth map on the notes toughen exactly as fast as Rebirth strengthens a player, so long play neither runs away nor locks up.
 
 Each perfect form has three skins, unlocked with Overtones. They change its colors and nothing else.
 

@@ -16,9 +16,10 @@ const OLD_KEY: &str = "gematria.save.v1";
 pub struct Rank { pub cur: u32, pub best: u32 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-pub struct Settings { pub auto: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool, /// shows the speed button, which is only for trying things out
+pub struct Settings { pub auto: bool, /// Auto leaves the price of a shape unspent
+    pub keep: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool, /// shows the speed button, which is only for trying things out
     pub testing: bool }
-impl Default for Settings { fn default() -> Self { Self { auto: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true, testing: false } } }
+impl Default for Settings { fn default() -> Self { Self { auto: false, keep: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true, testing: false } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
@@ -33,6 +34,8 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck, /// the last week whose league result has been announced
     pub told: u32, /// skins unlocked, form * 3 + which, and the one each form wears, 0 for none
     pub skins: Vec<u8>, pub skin: [u8; 9] }
+/// What one of these sells for
+pub fn price(tool: u8, id: u8) -> f64 { if tool == 0 { forms::worth(id) * forms::SELL } else { notes::worth(id % 8) * forms::SELL_OT as f64 } }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
 impl Bag { pub fn maps(&self) -> u32 { self.maps } }
@@ -310,6 +313,32 @@ impl Save {
         self.fill();
         out
     }
+    /// Buy this many with starlight instead
+    pub fn buy(&mut self, n: u32) -> Vec<Item> {
+        if self.gold < n as f64 * forms::STARS { return vec![] }
+        self.gold -= n as f64 * forms::STARS;
+        self.ot += n * DRAW;
+        self.draw(n)
+    }
+    /// What can be let go of each thing a tool makes: all but what is on the map, written in a bar or worn
+    pub fn spares(&self, tool: u8) -> Vec<u32> {
+        let (own, used) = match tool { 0 => (&self.own, self.busy()), 1 => (&self.notes, self.written()), _ => (&self.gear, gear::busy(&self.gear)) };
+        let mut v: Vec<u32> = own.iter().zip(&used).map(|(a, b)| a.saturating_sub(*b)).collect();
+        // with nothing on the map yet, the best shape is not a spare
+        if tool == 0 && used.iter().all(|n| *n == 0) { if let Some(i) = (0..v.len()).filter(|i| v[*i] > 0).max_by(|a, b| forms::power(*a as Item).total_cmp(&forms::power(*b as Item))) { v[i] -= 1 } }
+        v
+    }
+    /// Sell this many. Shapes pay starlight, notes and gear Overtones, and what they paid comes back.
+    pub fn sell(&mut self, tool: u8, id: u8, n: u32) -> Option<f64> {
+        if n == 0 || *self.spares(tool).get(id as usize)? < n { return None }
+        let own = match tool { 0 => &mut self.own, 1 => &mut self.notes, _ => &mut self.gear };
+        own[id as usize] -= n;
+        let pay = price(tool, id) * n as f64;
+        if tool == 0 { self.gold += pay } else { self.ot = self.ot.saturating_add(pay as u32) }
+        Some(pay)
+    }
+    /// Starlight that Auto leaves alone
+    pub fn kept(&self) -> f64 { if self.set.keep { forms::STARS } else { 0.0 } }
     /// Open a circle and put something on it
     pub fn open(&mut self, slot: usize) -> bool {
         let q = hire_cost(self.hired());

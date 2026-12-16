@@ -16,7 +16,8 @@ const MOST: usize = 250;
 /// Something done while signed in. The server is told; `pay` is only what it meant here.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "lowercase")]
-pub enum Deed { Make { tool: u8, id: u8, used: Vec<(u8, u32)> }, Split { id: u8 }, Skin { id: u8 }, Song { song: String, rank: u32, win: bool, #[serde(default)] pay: u32 }, Rebirth { to: u32, #[serde(default)] pay: u32 } }
+pub enum Deed { Make { tool: u8, id: u8, used: Vec<(u8, u32)> }, Split { id: u8 }, Skin { id: u8 }, /// `n` is taken: every line is numbered
+    Sell { tool: u8, id: u8, count: u32 }, Song { song: String, rank: u32, win: bool, #[serde(default)] pay: u32 }, Rebirth { to: u32, #[serde(default)] pay: u32 } }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Line { n: u64, #[serde(flatten)] deed: Deed }
 #[derive(Serialize, Deserialize, Default)]
@@ -55,6 +56,8 @@ fn redo(s: &mut Save, d: &Deed) {
         Deed::Split { id } => if s.own[*id as usize] > 0 { if let Some(parts) = crate::forms::split(*id) { s.own[*id as usize] -= 1; for (p, n) in parts { s.own[p as usize] += n } } },
         Deed::Skin { id } => if s.ot >= crate::forms::SKIN && !s.skins.contains(id) { s.ot -= crate::forms::SKIN; s.skins.push(*id) },
         Deed::Song { pay, .. } | Deed::Rebirth { pay, .. } => s.ot += pay,
+        // the starlight for a shape was paid here, once, when it was sold
+        Deed::Sell { tool, id, count } => { let gold = s.gold; s.sell(*tool, *id, *count); s.gold = gold }
     }
 }
 
@@ -117,11 +120,14 @@ impl App {
         if let Some(Sheet::Studio(t)) = self.sheet { self.studio_stay(t) }
     }
     /// Draw with a tool: here for a guest, on the server for an account. `show` gets what came.
-    pub fn pull(&mut self, tool: u8, n: u32, show: fn(&mut App, Vec<Item>, Vec<bool>)) {
-        if self.home.is_some() || n == 0 || self.sv.ot < n * crate::forms::DRAW { return }
+    /// `stars` pays with starlight, which this device keeps. The server only checks that it could have been earned.
+    pub fn pull(&mut self, tool: u8, n: u32, stars: bool, show: fn(&mut App, Vec<Item>, Vec<bool>)) {
+        if self.home.is_some() || n == 0 || (!stars && self.sv.ot < n * crate::forms::DRAW) { return }
+        let price = if stars { n as f64 * crate::forms::STARS } else { 0.0 };
+        if self.sv.gold < price { return }
         let could: Vec<bool> = (0..crate::forms::ITEMS as u8).map(|i| crate::forms::can(&self.sv.own, i)).collect();
         if !self.cloud.signed_in() {
-            let got = match tool { 0 => self.sv.draw(n), 1 => self.sv.quill(n), _ => self.sv.cast(n) };
+            let got = match tool { 0 if stars => self.sv.buy(n), 0 => self.sv.draw(n), 1 => self.sv.quill(n), _ => self.sv.cast(n) };
             if got.is_empty() { return }
             // written down before it is shown, so there is no drawing again by reloading
             self.save();
@@ -129,14 +135,16 @@ impl App {
         }
         if self.ledger.busy || !self.ledger.known || !self.ledger.lines.is_empty() { self.vault_sync(); return self.toast("Catching up with your account. Try again in a moment.") }
         self.ledger.busy = true;
+        // set aside now, so nothing else spends it meanwhile
+        self.sv.gold -= price;
         spawn_local(async move {
-            let r = ask::<Drawn>("draw", json!({ "tool": tool, "n": n, "device": app(|a| a.cloud.meta.device.clone()) })).await;
+            let r = ask::<Drawn>("draw", json!({ "tool": tool, "n": n, "stars": stars, "device": app(|a| a.cloud.meta.device.clone()) })).await;
             app(|a| {
                 a.ledger.busy = false;
                 match r {
                     Ok(d) if !d.got.is_empty() => { a.settled_in(&d.vault); a.sv.drawn(tool, &d.got); a.save(); show(a, d.got, could) }
-                    Ok(d) => a.settled_in(&d.vault),
-                    Err(o) => a.refused(o),
+                    Ok(d) => { a.sv.gold += price; a.settled_in(&d.vault) }
+                    Err(o) => { a.sv.gold += price; a.refused(o) }
                 }
                 if !a.ledger.lines.is_empty() { a.vault_sync() }
             });

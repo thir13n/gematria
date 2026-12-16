@@ -125,8 +125,14 @@ if ((await new Player().post('google')).client === 'test-client') {
   const o = new Player(); const j = await o.join('owner_test');
   if (j.status === 200) {
     is('owner: known by name', [(await o.post('state')).owner, !!(await o.post('vault', { device: o.device })).vault && (await o.post('grant', { n: 100 })).vault.ot, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, 150, 400, 400]);
+    const before = (await o.post('vault', { device: o.device })).vault, sum = (a) => a.reduce((x, y) => x + y);
+    r = await o.post('draw', { device: o.device, tool: 0, n: 10, stars: true }); is('starlight: ten shapes and no Overtones', [r.got.length, r.vault.ot - before.ot, sum(r.vault.own) - sum(before.own)], [10, 0, 10]);
+    is('starlight: shapes only', (await o.post('draw', { device: o.device, tool: 1, n: 1, stars: true })).got.length, 0);
+    const top = r.got[0], had = r.vault.own[top];
+    r = await o.post('vault', { device: o.device, ops: [{ n: 1, t: 'sell', tool: 0, id: top, count: 1 }, { n: 2, t: 'sell', tool: 0, id: 51, count: 1 }, { n: 3, t: 'sell', tool: 1, id: 16, count: 0 }, { n: 4, t: 'sell', tool: 1, id: 16, count: 1 }, { n: 5, t: 'sell', tool: 2, id: 0, count: 1 }] });
+    is('selling: only what is owned; shapes give no Overtones, a grey note two', [r.vault.own[top], r.vault.notes[16], r.vault.ot - before.ot, r.refused], [had - 1, 0, 2, 3]);
     await o.post('grant', { n: 2000 });
-    r = await o.post('vault', { device: o.device, ops: [{ n: 1, t: 'skin', id: 4 }, { n: 2, t: 'skin', id: 4 }, { n: 3, t: 'skin', id: 27 }, { n: 4, t: 'skin', id: 26 }, { n: 5, t: 'skin', id: 0 }] }); is('skins: once each, and only for what they cost', [r.vault.skins, r.vault.ot, r.refused], [[4, 26], 150, 3]);
+    r = await o.post('vault', { device: o.device, ops: [{ n: 11, t: 'skin', id: 4 }, { n: 12, t: 'skin', id: 4 }, { n: 13, t: 'skin', id: 27 }, { n: 14, t: 'skin', id: 26 }, { n: 15, t: 'skin', id: 0 }] }); is('skins: once each, and only for what they cost', [r.vault.skins, r.vault.ot, r.refused], [[4, 26], 152, 3]);
     is('skins: kept when starting over', [(await o.post('erase', { device: o.device })).rev > 0, (await o.post('vault', { device: o.device })).vault.skins], [true, [4, 26]]);
     const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,draws,made,map,name,perfect,rank');
     await o.post('name', { name: N('Olive') }); is('owner: by id, whatever the name', (await o.post('state')).owner, true);

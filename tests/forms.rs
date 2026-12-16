@@ -157,6 +157,7 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
         // a fifth of the draws go to the Quill, and a fifth to the Foundry
         while s.ot >= DRAW { match (s.luck.pulls + s.quill.pulls + s.foundry.pulls) % 5 { 2 => { s.quill(1); } 4 => { s.cast(1); s.forge_all(); if std::env::var("BARE").is_ok() { s.gear = vec![0; 64] } } _ => { s.draw(1); } } }
         if std::env::var("DEAF").is_ok() { s.notes = vec![0; 48]; s.bars = Default::default(); } else { s.merge_all(); s.compose(); }
+        if std::env::var("NOBUY").is_err() { for _ in 0..40 { if s.gold < STARS * 3.0 { break } s.buy(1); } }
         let open = s.hired();
         gather(&mut s, open);
         let g = &st[at];
@@ -198,6 +199,27 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
     log
 }
 
+/// Buying and selling again never makes starlight, and drawing notes and gear to sell never makes Overtones
+#[test]
+fn selling_always_pays_less_than_buying() {
+    use gematria::save::price;
+    let mut s = new();
+    for tool in 0..3u8 {
+        s.gold = 1e9; s.ot = 1_000_000;
+        let n = 20_000;
+        let (mut got, spent) = (0.0, n as f64 * if tool == 0 { STARS } else { DRAW as f64 });
+        for i in match tool { 0 => s.buy(n), 1 => s.quill(n), _ => s.cast(n) } { got += price(tool, i) }
+        assert!(got < spent * 0.75 && got > spent * 0.2, "tool {tool}: {got} for {spent}");
+    }
+    // combining first does not help, and nothing in use is ever sold
+    for i in 0..ITEMS as u8 { if let Some(r) = recipe(i) { let parts: f64 = r.parts.iter().map(|(p, n)| price(0, *p) * *n as f64).sum(); assert!(r.any.is_some() || (price(0, i) - parts).abs() < 1e-6 || price(0, i) <= parts * 1.12, "{}", name(i)) } }
+    let mut s = new();
+    assert!(s.sell(0, FIRST, s.own[FIRST as usize]).is_none());
+    s.own[FIRST as usize] += 2;
+    let (gold, spare) = (s.gold, s.spares(0)[FIRST as usize]);
+    assert_eq!(s.sell(0, FIRST, spare), Some(SELL * spare as f64));
+    assert_eq!((s.gold - gold, s.spares(0)[FIRST as usize]), (SELL * spare as f64, 0));
+}
 /// However far someone goes, there is always losing to do and always a next map to reach
 #[test]
 fn long_play_neither_runs_away_nor_locks_up() {
@@ -378,7 +400,7 @@ fn the_server_keeps_the_same_rules() {
     assert_eq!(kinds, [KINDS.to_vec(), notes::ODDS.to_vec(), gear::ODDS.to_vec()]);
     for k in &kinds { assert_eq!(k.iter().sum::<u32>(), 100) }
     assert_eq!(list(&get("ODDS")), ODDS.map(|o| o as f64));
-    for (n, v) in [("PRICE", DRAW), ("WELCOME", WELCOME), ("BLUE_BY", BLUE_BY), ("PURPLE_BY", PURPLE_BY), ("SONG ", SONG_OT), ("RANK ", RANK_OT), ("TRIAL ", TRIAL_OT), ("REBIRTH ", REBIRTH_OT), ("SKIN ", SKIN), ("SKINS ", ALL_SKINS as u32)] { let t = ts.split(&format!("{} = ", n.trim())).nth(1).unwrap(); assert_eq!(t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap(), v, "{n}") }
+    for (n, v) in [("PRICE", DRAW), ("WELCOME", WELCOME), ("BLUE_BY", BLUE_BY), ("PURPLE_BY", PURPLE_BY), ("SONG ", SONG_OT), ("RANK ", RANK_OT), ("TRIAL ", TRIAL_OT), ("REBIRTH ", REBIRTH_OT), ("SKIN ", SKIN), ("SKINS ", ALL_SKINS as u32), ("SELL ", SELL_OT), ("STARS ", STARS as u32), ("SELL_STARS ", SELL as u32)] { let t = ts.split(&format!("{} = ", n.trim())).nth(1).unwrap(); assert_eq!(t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap(), v, "{n}") }
     assert_eq!(list(&get("TOUGH")), weekly::LEAGUES.map(|l| l.2));
     let prizes: Vec<[u32; 5]> = serde_json::from_value(get("PRIZES")).unwrap();
     assert_eq!(prizes, weekly::PRIZES.map(|p| p.1));

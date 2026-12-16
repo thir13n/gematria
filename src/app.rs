@@ -441,7 +441,7 @@ impl App {
         self.sv.gold += g;
         self.sv.total += g;
         let step = run.step;
-        if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } self.level_up() }
+        if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; let kept = if self.home.is_none() { self.sv.kept().min(self.sv.gold) } else { 0.0 }; self.sv.gold -= kept; let up = auto_buy(&mut self.sv.gold, &mut self.sv.crew); self.sv.gold += kept; for i in up { self.level_flash(i) } self.level_up() }
         if if self.silent { self.est >= dur } else { self.audio.el.ended() || self.est >= dur + 0.3 } { self.finish() }
     }
     /// Circles learn the levels their shapes have just gained

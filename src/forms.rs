@@ -178,6 +178,12 @@ pub struct Luck { pub dice: u32, pub pulls: u32, /// draws since the last blue o
     pub blue: u32, pub purple: u32 }
 /// What one draw costs, in Overtones
 pub const DRAW: u32 = 10;
+/// Starlight for a shape, drawn with the Compass like any other
+pub const STARS: f64 = 5000.0;
+/// What a shape sells for, for each grey shape that went into it. Always less than one costs, so there is no going round in circles.
+pub const SELL: f64 = 1000.0;
+/// What a note or a piece of gear sells for, the same way, in Overtones
+pub const SELL_OT: u32 = 2;
 pub const WELCOME: u32 = 50;
 pub const BLUE_BY: u32 = 20;
 pub const PURPLE_BY: u32 = 80;

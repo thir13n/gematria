@@ -10,7 +10,7 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Skins, Note(u8), Reveal, Owner }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Skins, Sell(u8), Note(u8), Reveal, Owner }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub item: Option<Item>, /// shown in this skin, whatever it wears
     pub skin: Option<u8>, pub lvl: u32, pub tal: [u8; 3] }
@@ -195,7 +195,7 @@ fn thumb(c: &HtmlCanvasElement, s: &Song) {
     for i in 0..64 { let e = s.map.e[(i as f64 / n * s.map.e.len() as f64) as usize] / 99.0; let bh = h * (0.03 + 0.17 * e); x.fill_rect(i as f64 * w / n + 1.0, h - bh, w / n - 2.0, bh) }
 }
 
-const STAR: &str = r#"<svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg>"#;
+pub const STAR: &str = r#"<svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/></svg>"#;
 pub const CLOSE: &str = r#"<button class="x" data-a="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>"#;
 const BANDS: [&str; 3] = ["bass", "mids", "treble"];
 fn cost_n(l: u32, n: u32) -> f64 { (0..n).map(|i| lvl_cost(l + i)).sum() }
@@ -260,7 +260,7 @@ impl App {
         if was == Sheet::Account && !self.wiped { let from = self.account_from(); if from == Some(Sheet::Week) || (self.ended && self.song.week) { return self.week_sheet() } if self.ended { return self.home_song() } }
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
         // the Studio, opened from the results, does the same
-        if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Skins | Sheet::Note(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
+        if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Skins | Sheet::Sell(_) | Sheet::Note(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
         if was == Sheet::Owner { if self.ended { return self.home_song() } if self.paused { self.resume() } }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
@@ -662,6 +662,11 @@ impl App {
             "wear" => self.wear(num("data-i") as Item, num("data-k").min(3) as u8),
             "unlock" => if sure("Tap again to unlock") { self.unlock(num("data-i") as Item, num("data-k").min(3) as u8) },
             "best" => self.place_best(),
+            "buy" => self.buy_shapes(num("data-n") as u32),
+            "sellers" => self.sell_sheet(num("data-i") as u8),
+            "sell" => { let (t, i, n) = (num("data-b") as u8, num("data-i") as u8, num("data-n") as u32); if (n == 1 && crate::studio::tier_of(t, i) < 3) || sure("Sure?") { self.sell(t, i, n) } }
+            "selltier" => if sure("Tap again to sell") { self.sell_tier(num("data-i") as u8, num("data-k")) },
+            "keep" => { self.sv.set.keep = !self.sv.set.keep; self.save(); self.studio_stay(3) }
             "draw" => if self.tool == 1 { self.draw_notes(num("data-n") as u32) } else if self.tool == 2 { self.draw_gear(num("data-n") as u32) } else { self.draw_shapes(num("data-n") as u32) },
             "tool" => { self.tool = num("data-i").min(2) as u8; self.studio(3) }
             "bar" => { self.bar = num("data-i").min(3); self.studio(1) }

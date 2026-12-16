@@ -4,9 +4,10 @@ use crate::audio::Cue;
 use crate::forms::{self, Item, *};
 use crate::gear::{self, Piece};
 use crate::notes::{self, Note};
+use crate::save::price;
 use crate::sim::SLOTS;
 use crate::vault::Deed;
-use crate::ui::{esc, hex, Sheet, CLOSE};
+use crate::ui::{STAR, esc, hex, Sheet, CLOSE};
 
 pub const OT: &str = r#"<svg class="ot" viewBox="-12 -12 24 24" aria-hidden="true"><circle r="9.5"/><circle r="5"/><circle r="1.6"/></svg>"#;
 const COMPASS: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><circle cy="8" r="30" opacity=".5"/><path d="M0 -36L-18 30M0 -36L20 26M-9 -4H10"/><circle cy="-38" r="4"/></svg>"#;
@@ -22,6 +23,8 @@ fn list(v: &[(Item, u32)]) -> String {
     match v.len() { 0 => String::new(), 1 => v[0].clone(), n => format!("{} and {}", v[..n - 1].join(", "), v[n - 1]) }
 }
 fn share(p: f64) -> String { let v = p * 100.0; if v < 9.95 { format!("{v:.1}%") } else { format!("{v:.0}%") } }
+
+pub fn tier_of(tool: u8, i: u8) -> usize { if tool == 0 { tier(i) } else { notes::tier(i) } }
 
 impl App {
     fn head(&self, tab: u8) -> String {
@@ -56,11 +59,11 @@ impl App {
         let mine: String = have.iter().map(|i| cell(*i, &count(*i), "")).collect();
         let (on, open) = (self.sv.crew.iter().flatten().count(), self.sv.hired());
         let better = { let mut s = self.sv.clone(); !s.place_best().is_empty() };
-        format!(r#"{}<h3>Your shapes <i class="num">{on} on the map, {open} circle{} open</i></h3>{}<div class="cells four">{mine}</div><h3>Perfect forms <i class="num">{} of 9 · <button class="link" data-a="skins">Skins</button></i></h3><div class="cells">{gold}</div>"#,
+        format!(r#"{}<h3>Your shapes <i class="num">{on} on the map, {open} circle{} open</i></h3>{}<div class="cells four">{mine}</div>{}<h3>Perfect forms <i class="num">{} of 9 · <button class="link" data-a="skins">Skins</button></i></h3><div class="cells">{gold}</div>"#,
             if ready.is_empty() { String::new() } else { format!(r#"<h3>You can make</h3><div class="cells four">{ready}</div>"#) },
             if open == 1 { "" } else { "s" },
             if better { r#"<div class="row" style="margin-bottom:10px"><button class="btn alt" data-a="best">Place my strongest shapes</button></div>"# } else { "" },
-            self.sv.perfects())
+            self.sell_link(0), self.sv.perfects())
     }
     /// One shape: what it does, what it is made of, and what it goes into
     pub fn item_sheet(&mut self, i: Item) {
@@ -196,7 +199,7 @@ impl App {
         let cells: String = have.iter().map(|n| { let spare = own[*n as usize] - w[*n as usize]; format!(r#"<div class="cell{}" style="--k:{}"><button data-a="write" data-i="{n}" aria-label="Write {}">{}<b>{}</b><small>{}</small></button><em class="num">×{}</em>{}<button class="why" data-a="note" data-i="{n}" aria-label="About {}">?</button></div>"#, if spare == 0 { " out" } else { "" }, hex(notes::col(*n)), notes::title(*n), pic(*n), notes::spec(*n).name, if spare == 0 { "In a bar".into() } else { format!("{spare} spare") }, own[*n as usize], if notes::plus(*n) { "<u>+1</u>" } else { "" }, notes::title(*n)) }).collect();
         let ready = self.sv.mergeable();
         let strong: f64 = self.sv.music().iter().flatten().map(|n| notes::power(*n) * notes::beats(*n) as f64).sum::<f64>() * 1000.0;
-        format!(r#"<h3>Your music <i class="num">Strength {}</i></h3>{bars}<div class="row" style="margin:10px 0 4px"><button class="btn alt" data-a="hear">Hear it<small>In this song’s key</small></button><button class="btn alt" data-a="compose">Write my strongest</button></div><h3>Your notes <i>Tap to write</i></h3>{}<div class="cells four">{cells}</div>"#, fmt(strong.round()), if ready > 0 { format!(r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="mergeall">Raise all<small>{ready} kind{} ready</small></button></div>"#, if ready == 1 { "" } else { "s" }) } else { String::new() })
+        format!(r#"<h3>Your music <i class="num">Strength {}</i></h3>{bars}<div class="row" style="margin:10px 0 4px"><button class="btn alt" data-a="hear">Hear it<small>In this song’s key</small></button><button class="btn alt" data-a="compose">Write my strongest</button></div><h3>Your notes <i>Tap to write</i></h3>{}<div class="cells four">{cells}</div>{}"#, fmt(strong.round()), if ready > 0 { format!(r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="mergeall">Raise all<small>{ready} kind{} ready</small></button></div>"#, if ready == 1 { "" } else { "s" }) } else { String::new() }, self.sell_link(1))
     }
     /// The bars have changed: save, let the stage know, and show them
     pub fn rewritten(&mut self, say: &str) {
@@ -291,9 +294,9 @@ impl App {
             if can { format!(r#"<button class="cell rdy" style="{}" data-a="forge" data-i="{up}" aria-label="Raise to {}">{inside}</button>"#, c(p), gear::title(up)) } else { format!(r#"<span class="cell" style="{}">{inside}</span>"#, c(p)) }
         }).collect();
         let ready = self.sv.forgeable();
-        format!(r#"<div class="ring"><canvas data-p="gyro"></canvas>{slots}</div><div class="card">{about}{clefs}</div>{}{}"#,
+        format!(r#"<div class="ring"><canvas data-p="gyro"></canvas>{slots}</div><div class="card">{about}{clefs}</div>{}{}{}"#,
             if ready > 0 { format!(r#"<div class="row" style="margin-top:10px"><button class="btn gold" data-a="forgeall">Raise all<small>{ready} kind{} ready</small></button></div>"#, if ready == 1 { "" } else { "s" }) } else { String::new() },
-            if cells.is_empty() { r#"<div class="row" style="margin-top:10px"><button class="btn alt" data-a="tool" data-i="2">Cast gear at the Foundry</button></div>"#.into() } else { format!(r#"<h3>Your {}s</h3><div class="cells">{cells}</div>"#, gear::NAMES[at]) })
+            if cells.is_empty() { r#"<div class="row" style="margin-top:10px"><button class="btn alt" data-a="tool" data-i="2">Cast gear at the Foundry</button></div>"#.into() } else { format!(r#"<h3>Your {}s</h3><div class="cells">{cells}</div>"#, gear::NAMES[at]) }, self.sell_link(2))
     }
     /// Ophanim has changed what it wears
     pub fn dressed(&mut self) { if let Some(r) = &mut self.run { if self.home.is_none() { (r.worn, r.clef) = (self.sv.worn(), self.sv.clef) } } self.save() }
@@ -317,7 +320,7 @@ impl App {
         self.studio_stay(2);
         self.toast(&format!("{k} piece{} raised.", if k == 1 { "" } else { "s" }));
     }
-    pub fn draw_gear(&mut self, n: u32) { self.pull(2, n, |a, got, _| a.reveal_gear(got)) }
+    pub fn draw_gear(&mut self, n: u32) { self.pull(2, n, false, |a, got, _| a.reveal_gear(got)) }
     fn reveal_gear(&mut self, got: Vec<Piece>) {
         self.dressed();
         self.cloud_soon();
@@ -341,13 +344,13 @@ impl App {
         let odds: String = ODDS.iter().map(|o| format!("{o}%")).chain(["Made".into()]).enumerate().map(|(i, o)| format!(r#"<span style="--k:{}"><i></i>{}<b class="num">{o}</b></span>"#, hex(TIER_COL[i]), TIERS[i])).collect();
         let kinds: String = if foundry { gear::ODDS.iter().enumerate().map(|(i, o)| format!(r#"<span><canvas data-m="{}"></canvas>{}<b class="num">{o}%</b></span>"#, i as u8 * gear::GRADES, gear::NAMES[i])).collect() } else if quill { notes::ODDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * notes::GRADES; format!(r#"<span><canvas data-n="{i}"></canvas>{}<b class="num">{o}%</b></span>"#, notes::spec(i).name) }).collect() } else { KINDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * GRADES; format!(r#"<span style="{}">{}{}<b class="num">{o}%</b></span>"#, col(i), pic(i), name(i)) }).collect() };
         let tool = |i: u8, svg: &str, name: &str, what: &str| format!(r#"<button class="toolc" data-a="tool" data-i="{i}" aria-pressed="{}">{svg}<b>{name}</b><span>{what}</span></button>"#, self.tool == i);
-        format!(r#"<div class="tools">{}{}</div><p style="margin-bottom:12px">{}</p><div class="row"><button class="btn gold" data-a="draw" data-n="1" {}>Draw 1<small class="num">{OT}{DRAW}</small></button><button class="btn gold" data-a="draw" data-n="{many}" {}>Draw {many}<small class="num">{OT}{}</small></button></div><dl class="facts"><dt>Blue or better</dt><dd class="num">within {}</dd><dt>Purple</dt><dd class="num">within {}</dd></dl><h3>Chances in each draw</h3><div class="odds">{odds}</div><div class="odds{}">{kinds}</div><p class="fine">Gold is never drawn, only made. Finish any song for 10 Overtones, won or lost. A rank cleared for the first time gives 10 more, a trial 50 more, and Rebirth 200. Each week’s league pays 50 to 1,500 by place.</p>"#,
+        format!(r#"<div class="tools">{}{}</div><p style="margin-bottom:12px">{}</p><div class="row"><button class="btn gold" data-a="draw" data-n="1" {}>Draw 1<small class="num">{OT}{DRAW}</small></button><button class="btn gold" data-a="draw" data-n="{many}" {}>Draw {many}<small class="num">{OT}{}</small></button></div>{}<dl class="facts"><dt>Blue or better</dt><dd class="num">within {}</dd><dt>Purple</dt><dd class="num">within {}</dd></dl><h3>Chances in each draw</h3><div class="odds">{odds}</div><div class="odds{}">{kinds}</div><p class="fine">Gold is never drawn, only made. Finish any song for 10 Overtones, won or lost. A rank cleared for the first time gives 10 more, a trial 50 more, and Rebirth 200. Each week’s league pays 50 to 1,500 by place.</p>"#,
             tool(0, COMPASS, "The Compass", "Draws shapes"), tool(1, QUILL, "The Quill", "Writes notes") + &tool(2, FOUNDRY, "The Foundry", "Casts gear"),
             if foundry { if l.pulls == 0 { "Eight musical markings for Ophanim to wear." } else { "Gear for Ophanim\u{2019}s eight slots." } } else if quill { if l.pulls == 0 { "Notes fight beside your shapes. The chorus sends them out." } else { "Six kinds of note for your bars." } } else if l.pulls == 0 { "Five draws to welcome you. At least two will be Circles." } else if n == 0 { "Finish a song and you have another draw." } else { "Circles, lines, triangles, squares and pentagons." },
-            if n < 1 { "disabled" } else { "" }, if n < 2 { "disabled" } else { "" }, many * DRAW,
+            if n < 1 { "disabled" } else { "" }, if n < 2 { "disabled" } else { "" }, many * DRAW, if quill || foundry { String::new() } else { self.buying() },
             left(BLUE_BY, l.blue), left(PURPLE_BY, l.purple), if foundry { " eight" } else if quill { " six" } else { "" })
     }
-    pub fn draw_notes(&mut self, n: u32) { self.pull(1, n, |a, got, _| a.reveal_notes(got)) }
+    pub fn draw_notes(&mut self, n: u32) { self.pull(1, n, false, |a, got, _| a.reveal_notes(got)) }
     fn reveal_notes(&mut self, got: Vec<Note>) {
         self.rewritten("");
         self.cloud_soon();
@@ -364,7 +367,64 @@ impl App {
         // the new notes, as a little run
         for (k, n) in got.iter().enumerate() { self.audio.note(5 + k as i32 % 8, notes::kind(*n), k as f64 * 0.13) }
     }
-    pub fn draw_shapes(&mut self, n: u32) { self.pull(0, n, |a, got, could| a.reveal_shapes(got, could)) }
+    pub fn draw_shapes(&mut self, n: u32) { self.pull(0, n, false, |a, got, could| a.reveal_shapes(got, could)) }
+    /// Buy with starlight instead of Overtones
+    pub fn buy_shapes(&mut self, n: u32) {
+        let n = n.clamp(1, 10);
+        if self.sv.gold < STARS * n as f64 { return self.toast(&format!("{} more starlight to go.", fmt((STARS * n as f64 - self.sv.gold).ceil()))) }
+        self.pull(0, n, true, |a, got, could| a.reveal_shapes(got, could))
+    }
+    /// As many as there is starlight for, up to ten
+    fn afford(&self) -> u32 { (self.sv.gold / STARS).min(10.0) as u32 }
+    fn buying(&self) -> String {
+        let many = self.afford().max(2);
+        let b = |n: u32| format!(r#"<button class="btn alt" data-a="buy" data-n="{n}">Buy {n}<small class="num">{STAR}{}</small></button>"#, fmt(STARS * n as f64));
+        format!(r#"<h3>Or with starlight</h3><div class="row">{}{}</div><button class="btn alt keep" data-a="keep" aria-pressed="{}">Auto saves up for a shape<small>{}</small></button>"#, b(1), b(many), self.sv.set.keep, if self.sv.set.keep { format!("On. Levels leave {} starlight unspent", fmt(STARS)) } else { "Off. Auto-level spends it all on levels".into() })
+    }
+    // ---- selling ----
+    /// How many spares a tool has, for the button that leads to selling them
+    fn sell_link(&self, tool: u8) -> String { let n: u32 = self.sv.spares(tool).iter().sum(); if n == 0 { String::new() } else { format!(r#"<div class="row" style="margin-top:14px"><button class="btn alt" data-a="sellers" data-i="{tool}">Sell spares<small class="num">{n} spare</small></button></div>"#) } }
+    pub fn sell_sheet(&mut self, tool: u8) {
+        if self.home.is_some() { return }
+        self.countdown = None;
+        let tool = tool.min(2);
+        let spare = self.sv.spares(tool);
+        let sign = if tool == 0 { STAR } else { OT };
+        let mut have: Vec<u8> = (0..spare.len() as u8).filter(|i| spare[*i as usize] > 0).collect();
+        have.sort_by(|a, b| price(tool, *b).total_cmp(&price(tool, *a)).then(a.cmp(b)));
+        let bulk: String = (0..4).filter_map(|t| {
+            let (n, pay) = have.iter().filter(|i| tier_of(tool, **i) == t).fold((0, 0.0), |s, i| (s.0 + spare[*i as usize], s.1 + price(tool, *i) * spare[*i as usize] as f64));
+            (n > 0).then(|| format!(r#"<button class="btn alt" style="border-color:{}" data-a="selltier" data-i="{tool}" data-k="{t}">All {}<small class="num">{n} for {sign}{}</small></button>"#, hex(TIER_COL[t]), TIERS[t].to_lowercase(), fmt(pay)))
+        }).collect();
+        let rows: String = have.iter().map(|i| { let n = spare[*i as usize]; let (c, art, t) = match tool { 0 => (forms::col(*i), pic(*i), title(*i).to_string()), 1 => (notes::col(*i), format!(r#"<canvas data-n="{i}"></canvas>"#), notes::title(*i)), _ => (gear::col(*i), format!(r#"<canvas data-m="{i}"></canvas>"#), gear::title(*i)) };
+            let b = |k: u32, w: &str| format!(r#"<button class="btn alt" data-a="sell" data-b="{tool}" data-i="{i}" data-n="{k}">{w}<small class="num">{sign}{}</small></button>"#, fmt(price(tool, *i) * k as f64));
+            format!(r#"<div class="need sale" style="--k:{}">{art}<span><b>{t}</b><small>{n} spare</small></span>{}{}</div>"#, hex(c), b(1, "Sell 1"), if n > 1 { b(n, "All") } else { String::new() }) }).collect();
+        self.show(Sheet::Sell(tool), &format!(r#"<div class="hd"><button class="x" data-a="tab" data-i="{tool}" aria-label="Back to the Studio"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none"/></svg></button><h2>Sell</h2><span class="otv num">{sign}{}</span>{CLOSE}</div><p>{}</p>{}"#, fmt(if tool == 0 { self.sv.gold.floor() } else { self.sv.ot as f64 }),
+            ["Shapes sell for starlight. Only spares are listed, never what is on the map.", "Notes sell for Overtones. Only spares are listed, never what is written in your bars.", "Gear sells for Overtones. Only spares are listed, never what Ophanim is wearing."][tool as usize],
+            if have.is_empty() { "<p>Nothing spare to sell.</p>".into() } else { format!(r#"{}<h3>One kind at a time</h3>{rows}"#, if bulk.is_empty() { String::new() } else { format!(r#"<div class="bulk">{bulk}</div>"#) }) }));
+    }
+    fn let_go(&mut self, tool: u8, what: &[(u8, u32)]) {
+        if self.home.is_some() { return }
+        let (mut pay, mut k) = (0.0, 0);
+        for (i, n) in what { if let Some(p) = self.sv.sell(tool, *i, *n) { pay += p; k += n; self.deed(Deed::Sell { tool, id: *i, count: *n }) } }
+        if k == 0 { return }
+        self.cue(Cue::Buy, -3);
+        self.bought();
+        self.save();
+        self.cloud_soon();
+        let e: web_sys::Element = crate::ui::el("sheet");
+        let y = e.scroll_top();
+        self.sell_sheet(tool);
+        e.set_scroll_top(y);
+        self.toast(&format!("Sold {k} for {} {}.", fmt(pay), if tool == 0 { "starlight" } else { "Overtones" }));
+    }
+    pub fn sell(&mut self, tool: u8, i: u8, n: u32) { let n = n.min(self.sv.spares(tool).get(i as usize).copied().unwrap_or(0)); self.let_go(tool, &[(i, n)]) }
+    /// Every spare of one colour
+    pub fn sell_tier(&mut self, tool: u8, t: usize) {
+        if t > 3 { return }
+        let what: Vec<(u8, u32)> = self.sv.spares(tool).into_iter().enumerate().map(|(i, n)| (i as u8, n)).filter(|(i, n)| *n > 0 && tier_of(tool, *i) == t).collect();
+        self.let_go(tool, &what)
+    }
     fn reveal_shapes(&mut self, got: Vec<Item>, could: Vec<bool>) {
         self.cloud_soon();
         let best = got.iter().copied().max_by(|a, b| power(*a).total_cmp(&power(*b))).unwrap();
@@ -374,6 +434,8 @@ impl App {
         let left = (self.sv.ot / DRAW).min(10);
         let end = got.len() * 130;
         let again = if left > 0 { format!(r#"<button class="btn alt" data-a="draw" data-n="{left}">Draw {left} more<small class="num">{OT}{}</small></button>"#, left * DRAW) } else { String::new() };
+        let can = self.afford();
+        let again = if can > 0 { again + &format!(r#"<button class="btn alt" data-a="buy" data-n="{can}">Buy {can} more<small class="num">{STAR}{}</small></button>"#, fmt(STARS * can as f64)) } else { again };
         self.show(Sheet::Reveal, &format!(r#"<div class="hd"><h2>The Compass</h2>{CLOSE}</div><div class="big in" style="{};--d:{end}ms">{}<b>{}</b><small>{}</small></div><div class="cells five">{cells}</div><div class="in" style="--d:{}ms">{more}<div class="row" style="margin-top:14px"><button class="btn gold" data-a="studio">Done</button>{again}</div></div>"#, col(best), pic(best), title(best), match self.sv.own[best as usize] { 1 => "Your first".into(), n => format!("You have {n}") }, end + 120));
         self.cue(if tier(best) >= 2 { Cue::Perfect } else { Cue::Buy }, -3);
     }

@@ -2,7 +2,7 @@
 // collection can only come from playing. tests/forms.rs holds these tables to the ones in src/forms.rs and src/notes.rs.
 
 /** Sixty-odd numbers that say everything: how many of each shape, note and piece of gear; Overtones; luck; how far they are */
-export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; /** skins unlocked: form * 3 + which */ skins?: number[]; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
+export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; /** skins unlocked: form * 3 + which */ skins?: number[]; /** the most shapes whose starlight could have been earned so far and not yet spent */ buys?: number; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
 export type Op = { n: number; t: string; [k: string]: unknown };
 
 // prettier-ignore
@@ -12,6 +12,7 @@ const CLIMB_WORTH = [1, 3, 5, 10, 16, 32, 52, 104];
 /** Chance of each kind, out of 100, for each of the three tools; and of grey, green, blue and purple for all of them */
 const KINDS = [[40, 18, 18, 12, 12], [10, 18, 25, 20, 12, 15], [13, 13, 13, 12, 13, 12, 12, 12]];
 const ODDS = [80, 15, 4, 1];
+const SELL = 2, STARS = 5000, SELL_STARS = 1000;
 const PRICE = 10, WELCOME = 50, BLUE_BY = 20, PURPLE_BY = 80;
 const SKIN = 1000, SKINS = 27;
 const SONG = 10, RANK = 10, TRIAL = 50, REBIRTH = 200, ENCORE = 10;
@@ -52,10 +53,23 @@ export function taken(m: unknown, now: number, trusted: boolean): Vault {
   return draws > 1000 ? { ...got, barred: true } : got;
 }
 
+/** Starlight stays on the device, so all that can be checked is that it could have been earned: this many shapes' worth in
+ * one song, many times over what anyone at this rank makes */
+function means(v: Vault) {
+  const rank = Math.max(0, ...Object.values(v.best));
+  return Math.min(1e6, Math.ceil(5e4 * 1.45 ** rank * 10 ** (v.maps / 2) / STARS));
+}
+
 /** Draw `n` with one of the tools, or null if there are not the Overtones for it */
-export function draw(v: Vault, tool: number, n: number): number[] | null {
-  if (v.ot < n * PRICE) return null;
-  v.ot -= n * PRICE;
+export function draw(v: Vault, tool: number, n: number, stars = false): number[] | null {
+  if (stars) {
+    const left = v.buys ?? 20 * means(v);
+    if (tool !== 0 || left < n) return null;
+    v.buys = left - n;
+  } else {
+    if (v.ot < n * PRICE) return null;
+    v.ot -= n * PRICE;
+  }
   const out: number[] = [], l = v.luck[tool], into = [v.own, v.notes, v.gear][tool];
   for (let i = 0; i < n; i++) {
     l[0]++; l[1]++; l[2]++;
@@ -110,6 +124,17 @@ function split(v: Vault, m: Op) {
   for (const [p, n] of parts) v.own[p] += n;
   return true;
 }
+/** Sell spares. Notes and gear pay Overtones; shapes pay starlight, which is the device's to count. */
+function sell(v: Vault, m: Op) {
+  const { tool, id, count: n } = m;
+  if (!whole(tool, 2) || !whole(n) || n < 1) return false;
+  const have = [v.own, v.notes, v.gear][tool];
+  if (!whole(id, have.length - 1) || have[id] < n) return false;
+  have[id] -= n;
+  if (tool) v.ot += SELL * CLIMB_WORTH[id % 8] * n;
+  else v.buys = Math.min(1e7, (v.buys ?? 20 * means(v)) + Math.ceil(formWorth(id) * n * SELL_STARS / STARS));
+  return true;
+}
 /** Unlock a skin. It changes looks and nothing else. */
 function skin(v: Vault, m: Op) {
   const have = v.skins ?? [];
@@ -124,6 +149,7 @@ function song(v: Vault, m: Op) {
   const id = m.song, rank = m.rank;
   if (typeof id !== "string" || !STAGES.has(id) || !whole(rank, 5000) || rank < 1 || v.credit < 1) return false;
   v.credit--;
+  v.buys = Math.min(1e7, (v.buys ?? 20 * means(v)) + means(v));
   v.ot += SONG;
   if (m.win !== true) return true;
   const was = v.best[id] ?? 0;
@@ -140,7 +166,7 @@ function rebirth(v: Vault, m: Op) {
   return true;
 }
 /** Do one thing a device says has happened. One that does not add up is left undone. */
-export function apply(v: Vault, m: Op) { return m.t === "make" ? make(v, m) : m.t === "skin" ? skin(v, m) : m.t === "split" ? split(v, m) : m.t === "song" ? song(v, m) : m.t === "rebirth" ? rebirth(v, m) : false }
+export function apply(v: Vault, m: Op) { return m.t === "make" ? make(v, m) : m.t === "skin" ? skin(v, m) : m.t === "sell" ? sell(v, m) : m.t === "split" ? split(v, m) : m.t === "song" ? song(v, m) : m.t === "rebirth" ? rebirth(v, m) : false }
 
 // ---- leagues ----
 export const LEAGUES = 5;

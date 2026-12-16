@@ -169,9 +169,9 @@ export class Accounts extends DurableObject {
     this.put(person, v);
     return { vault: v, told: last, refused };
   }
-  draw(person: string, tool: number, n: number) {
+  draw(person: string, tool: number, n: number, stars: boolean) {
     const v = this.vault(person);
-    const got = v && draw(v, tool, n);
+    const got = v && draw(v, tool, n, stars);
     if (got) this.put(person, v);
     return v ? { vault: v, got: got ?? [] } : null;
   }
