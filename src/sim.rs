@@ -1,4 +1,5 @@
 //! The rules of the game. No drawing, no audio, no browser: driven only by song time, so whole songs can be replayed in tests.
+use crate::gear;
 use crate::notes::{self, Note};
 use crate::analysis::BeatMap;
 use serde::{Deserialize, Serialize};
@@ -384,6 +385,10 @@ pub struct Perfect { pub id: u32, pub track: usize, pub d: f64, pub x: f64, pub 
 pub enum GameEvent {
     /// One of the player's notes set out: what, and which step of the scale it sounds
     March { note: Note, pitch: i32, first: bool },
+    /// Ophanim plucks one note of its arpeggio at an enemy
+    Pluck { x: f64, y: f64, pitch: i32 },
+    /// A piece of gear does its work: which slot
+    Gear(usize),
     /// A golden sixteenth burst
     Burst { x: f64, y: f64, r: f64 },
     /// `r` is the reach or blast radius after talents; `both` sends a beam each way
@@ -397,6 +402,8 @@ pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u
     pub collect: bool }
 /// Damage in the main game is shown this many times larger, so that a grey Circle still does something
 pub const SHOWN: f64 = 64.0;
+/// How much more each map's notes hurt Ophanim
+const LEAK: f64 = 1.5;
 /// Damage in one beat of a golden note, beside a level 1 shape
 const NOTE: f64 = 90.0;
 /// How strong a collection the notes at a rank are made for, beside a full set of perfect forms
@@ -407,7 +414,8 @@ fn climb_in(rank: u32) -> f64 { 1.8f64.powi(((rank - 1) % crate::maps::STEP) as 
 pub struct Run {
     /// how much tougher each wave is than the one before, 1 outside challenges; and points scored
     pub climb: f64, pub score: f64, pub quick_chorus: bool, /// the bars the Chorus sends out, and what is on its way: beat due, note, strength, pitch, first part, lane
-    pub music: Vec<Vec<Note>>, collect: bool, march: Vec<(f64, Note, f64, i32, bool, usize)>, sent_bars: usize,
+    pub music: Vec<Vec<Note>>, /// what Ophanim wears, the band its clef reads, and how much of it is used up
+    pub worn: gear::Worn, pub clef: usize, held: Option<usize>, returns: u32, risen: bool, collect: bool, march: Vec<(f64, Note, f64, i32, bool, usize)>, sent_bars: usize,
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, /// damage as shown
     big: f64, /// starlight a second that comes in whatever happens, and how much of `earned` was that
     pub steady: f64, hp_k: f64, pay_k: f64,
@@ -424,10 +432,14 @@ impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
         let big = if c.collect { SHOWN } else { 1.0 };
-        Self { music: vec![], collect: c.collect, march: vec![], sent_bars: 0, big, steady: if c.collect { crate::forms::steady(crate::maps::step(c.rank) + 1, c.rank) } else { 0.0 }, climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank) * if c.collect { SHOWN * expected(c.rank) * climb_in(c.rank) } else { 1.0 }, lay: c.layout, pay_k: c.pay * purse(c.rank) * if c.collect { 0.5 } else { 1.0 },
+        Self { music: vec![], worn: [None; gear::SLOTS], clef: 1, held: None, returns: 0, risen: false, collect: c.collect, march: vec![], sent_bars: 0, big, steady: if c.collect { crate::forms::steady(crate::maps::step(c.rank) + 1, c.rank) } else { 0.0 }, climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank) * if c.collect { SHOWN * expected(c.rank) * climb_in(c.rank) } else { 1.0 }, lay: c.layout, pay_k: c.pay * purse(c.rank) * if c.collect { 0.5 } else { 1.0 },
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
+    fn gear(&self, s: usize) -> f64 { self.worn[s].map_or(0.0, gear::value) }
+    fn golden(&self, s: usize) -> bool { self.worn[s].is_some_and(gear::gold) }
+    /// How far through the song it is, 0 to 1
+    fn along(&self) -> f64 { (self.pos / self.plan.e.len() as f64).clamp(0.0, 1.0) }
     pub fn energy(&self) -> f64 { self.plan.e[self.bi.min(self.plan.e.len() - 1)] }
     pub fn band(&self, b: usize) -> f64 { self.plan.bands[b].get(self.bi).copied().unwrap_or(0.0) }
     fn beat_at(&mut self, t: f64) -> f64 {
@@ -491,6 +503,8 @@ impl Run {
         let pulse = 0.45 + 1.65 * (-ph * 3.0).exp();
         let lay = self.lay.clone();
         let mut leaks = vec![];
+        let could = (self.gear(gear::DAL_SEGNO) as u32).saturating_sub(self.returns);
+        let (mut sent_back, mut turned) = (could, false);
         let walls: Vec<(usize, f64)> = self.perfects.iter().filter(|p| p.note.is_some_and(|n| notes::kind(n) == notes::WHOLE)).map(|p| (p.track, p.d)).collect();
         let safe = self.perfects.iter().any(|p| p.note.is_some_and(|n| notes::kind(n) == notes::WHOLE && notes::gold(n)));
         for f in &mut self.foes {
@@ -502,14 +516,32 @@ impl Run {
             // a whole note on the path lets nothing by
             if let Some(w) = walls.iter().filter(|w| w.0 == f.track && w.1 > was).map(|w| w.1).reduce(f64::min) { f.d = f.d.min(w - 0.006).max(was.min(f.d)) }
             (f.x, f.y) = lay.at(f.track, f.d);
+            if f.d >= 1.0 && sent_back > 0 && !self.broken { sent_back -= 1; f.d = 0.5; (f.x, f.y) = lay.at(f.track, f.d); turned = true; continue }
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
+        }
+        self.returns += could - sent_back;
+        if turned { self.emit(GameEvent::Gear(gear::DAL_SEGNO)) }
+        // a fermata holds everything the first time a wave comes close
+        if self.worn[gear::FERMATA].is_some() && !self.broken && self.held != self.wave && self.foes.iter().any(|f| !f.dead && f.d > 0.86) {
+            self.held = self.wave;
+            let (secs, all) = (self.gear(gear::FERMATA), self.golden(gear::FERMATA));
+            for f in &mut self.foes { if all || f.kind != FoeKind::Cacophony { f.hold = f.hold.max(secs) } }
+            self.emit(GameEvent::Gear(gear::FERMATA));
         }
         for d in leaks {
             if self.broken { continue }
             if safe { self.emit(GameEvent::Leak); continue }
-            self.hp -= d;
+            // health bought with starlight keeps its worth, but never outgrows what is coming
+            self.hp -= d * if self.collect { 1.0 + LEAK * crate::maps::step(self.rank) as f64 } else { 1.0 };
             self.combo = 0;
             self.emit(GameEvent::Leak);
+            if self.hp <= 0.0 && self.worn[gear::DA_CAPO].is_some() && !self.risen {
+                self.risen = true;
+                self.hp = (self.max_hp * self.gear(gear::DA_CAPO)).max(1.0);
+                for f in &mut self.foes { f.d *= 0.06 }
+                self.emit(GameEvent::Gear(gear::DA_CAPO));
+                break;
+            }
             if self.hp <= 0.0 { self.hp = 0.0; self.broken = true; self.emit(GameEvent::Broken) }
         }
         if self.collect { self.parade(crew, dt, dt / (PERFECT_BEATS * lay.pace * bl), bl) } else { self.duel(crew, dt / (PERFECT_BEATS * lay.pace * bl), bl) }
@@ -527,6 +559,23 @@ impl Run {
             if self.auto_chorus && self.meter >= 100.0 && self.chorus == 0 && (e > 0.6 || self.foes.len() > 9) { self.start_chorus(); }
         }
         let bl = (self.map.beats[self.bi + 1] - self.map.beats[self.bi]) / 1000.0;
+        // the arpeggio: a run of shots spread over four beats
+        if self.worn[gear::ARPEGGIO].is_some() && (!self.broken || self.golden(gear::ARPEGGIO)) {
+            let p = self.worn[gear::ARPEGGIO].unwrap_or(0);
+            let n = self.gear(gear::ARPEGGIO) as i64;
+            if let Some(k) = (0..n).find(|k| k * 16 / n == s) {
+                let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
+                // each shot of the run takes the next enemy along
+                let mut near: Vec<(u32, f64, f64, f64)> = self.foes.iter().filter(|f| !f.dead && f.d > 0.02).map(|f| (f.id, f.d, f.x, f.y)).collect();
+                near.sort_by(|a, b| b.1.total_cmp(&a.1));
+                if let Some(&(id, _, x, y)) = near.get(k as usize % near.len().max(1)) {
+                    self.hits.push(Hit { t: self.clock + HOP, foe: id, d: 80.0 * self.big * notes::power(gear::grade(p)) * lvl_dmg(top) * self.mult, band: -2, slot: None, attack: Attack::Tap, by: None });
+                    self.emit(GameEvent::Pluck { x, y, pitch: 5 + k as i32 });
+                }
+            }
+        }
+        let clef = self.gear(gear::CLEF);
+        let others = if self.golden(gear::CLEF) { clef / 2.0 } else { 0.0 };
         for (i, c) in crew.iter().enumerate().take(self.lay.slots.len()) {
             let Some(c) = c else { continue };
             let k = c.id.spec();
@@ -542,7 +591,7 @@ impl Run {
             let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < reach * reach }).collect();
             if near.is_empty() { continue }
             near.sort_by(|&a, &b| self.foes[b].d.total_cmp(&self.foes[a].d));
-            let d = k.dmg * self.big * c.might() * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force;
+            let d = k.dmg * self.big * c.might() * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force * (1.0 + if k.band == self.clef { clef } else { others });
             self.shots[i] += 1;
             let shot = self.shots[i];
             let now = self.clock;
@@ -665,6 +714,7 @@ impl Run {
     }
     /// Take health from a note, and settle up if that resolves it
     fn hurt(&mut self, i: usize, d: f64, strong: bool, attack: Attack, slot: Option<usize>, crew: &Crew) {
+        let d = d * (1.0 + self.gear(gear::CRESCENDO) * self.along());
         let f = &mut self.foes[i];
         let k = f.kind.spec();
         let before = f.hp;
@@ -690,6 +740,7 @@ impl Run {
     /// Fill the chorus; a tuned Ophanim answers with perfect notes as it goes
     fn fill(&mut self, v: f64) {
         let was = self.meter;
+        let v = v * if self.along() > 0.8 { 1.0 + self.gear(gear::CODA) } else { 1.0 };
         self.meter = (self.meter + v).min(100.0);
         if self.broken { return }
         if self.collect {

@@ -68,3 +68,35 @@ pub fn note(kind: u8) -> (Path, Vec<(f32, f32, bool)>) {
 }
 /// Half the width of a note's head; it is three quarters as tall and leans up to the right
 pub const HEAD: f32 = 8.4 / 30.0;
+/// A musical marking: its lines, then any dots
+pub fn mark(slot: usize) -> (Path, Vec<(f32, f32, f32)>) {
+    const D: [&str; 8] = [
+        "M3 34C-8 36 -8 24 0 26M3 34C10 30 4 0 0 -22C-2 -36 10 -38 8 -26C6 -14 -16 -8 -14 8C-12 22 14 22 14 8C14 -4 -4 -4 -4 7C-4 12 0 14 3 14",
+        "M0 34C-8 26 8 22 0 14C-8 6 8 2 0 -6C-8 -14 8 -18 0 -26M-8 -26L0 -36L8 -26",
+        "M34 -18L-34 0L34 18",
+        "M-18 24L-30 26M-18 24L-16 12",
+        "M0 -34L0 34M-28 0L28 0",
+        "M-30 -24L-30 24M-22 -24L-22 24M-8 0L30 0M-8 0L4 -12M-8 0L4 12",
+        "M14 -20C6 -32 -16 -26 -12 -12C-8 2 14 -2 12 14C10 28 -10 28 -15 18M20 -28L-20 28",
+        "",
+    ];
+    let k = 1.0 / 38.0;
+    let mut p = Path::new();
+    let d = D[slot % 8];
+    let mut rest = d;
+    while let Some(c) = rest.chars().next() {
+        let end = rest[1..].find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |i| i + 1);
+        let v: Vec<f32> = rest[1..end].split_whitespace().filter_map(|n| n.parse::<f32>().ok()).map(|n| n * k).collect();
+        match (c, v.as_slice()) { ('M', [x, y]) => { p.mv(*x, *y); } ('L', [x, y]) => { p.ln(*x, *y); } ('C', [a, b, c, d, x, y]) => { p.cubic(*a, *b, *c, *d, *x, *y); } _ => {} }
+        rest = &rest[end..];
+    }
+    let mut dots = vec![];
+    match slot {
+        crate::gear::OSTINATO => { let mut q = vec![]; for i in 0..=40 { let a = 3.2 + i as f32 / 40.0 * 5.35; let (s, c) = a.sin_cos(); q.push((c * 30.0 * k, (s * 25.0 + 4.0) * k)) } p.subs.push(q) }
+        crate::gear::CODA => { let q = (0..=40).map(|i| { let (s, c) = (i as f32 / 40.0 * TAU).sin_cos(); (c * 17.0 * k, s * 22.0 * k) }).collect(); p.subs.push(q) }
+        crate::gear::DAL_SEGNO => dots = vec![(-20.0 * k, -6.0 * k, 3.4 * k), (20.0 * k, 6.0 * k, 3.4 * k)],
+        crate::gear::FERMATA => { p.arc(0.0, 14.0 * k, 32.0 * k, PI, TAU); dots = vec![(0.0, 8.0 * k, 5.0 * k)] }
+        _ => {}
+    }
+    (p, dots)
+}

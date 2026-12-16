@@ -1,5 +1,6 @@
 //! Progress, kept in this browser.
 use crate::maps::STEP;
+use crate::gear::{self, Piece, PIECES};
 use crate::notes::{self, Note, BARS, NOTES};
 use crate::weekly::{seed_for, week_of, Plant};
 use crate::sim::{fan_mult, fans_at, hire_cost, legacy, Crew, Tower, SLOTS};
@@ -28,10 +29,11 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub own: Vec<u32>, /// the level of each circle, 0 while it is closed. The shape standing there plays at it.
     pub lv: [u32; SLOTS], /// Overtones, which pay for draws, and the state of the dice
     pub ot: u32, pub luck: Luck, /// how many of each note are owned, the bars they are written in, and the Quill's own dice
-    pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck }
+    pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck, /// Ophanim's gear, the part of the music its clef reads, and the Foundry's dice
+    pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default() } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default() } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -72,6 +74,9 @@ impl Save {
         if s.own.len() != ITEMS || s.own.iter().all(|n| *n == 0) { s.start_over() }
         if s.luck.dice == 0 { s.luck.dice = (chance() * u32::MAX as f64) as u32 | 1 }
         if s.notes.len() != NOTES || s.notes.iter().all(|n| *n == 0) { s.first_note() }
+        if s.gear.len() != PIECES { s.gear = vec![0; PIECES] }
+        s.clef = s.clef.min(2);
+        if s.foundry.dice == 0 { s.foundry.dice = (chance() * u32::MAX as f64) as u32 | 1 }
         if s.quill.dice == 0 { s.quill.dice = (chance() * u32::MAX as f64) as u32 | 1 }
         s.settle();
         while s.seed == 0 { s.seed = (chance() * u32::MAX as f64) as u32 }
@@ -129,10 +134,31 @@ impl Save {
     /// Begin again with one grey Circle and a welcome of draws, keeping only what was never progress
     pub fn start_over(&mut self) {
         let o = std::mem::take(self);
-        *self = Save { set: o.set, seed: o.seed, plant: o.plant, garden: o.garden, n: o.n, last: 0.0, ot: WELCOME, own: vec![0; ITEMS], ..Default::default() };
+        *self = Save { set: o.set, seed: o.seed, plant: o.plant, garden: o.garden, n: o.n, last: 0.0, ot: WELCOME, own: vec![0; ITEMS], gear: vec![0; PIECES], ..Default::default() };
         self.own[forms::FIRST as usize] = 1;
         self.first_note();
     }
+    // ---- gear ----
+    pub fn worn(&self) -> gear::Worn { gear::worn(&self.gear) }
+    pub fn can_forge(&self, p: Piece) -> bool { self.gear.len() == PIECES && notes::spend_of(gear::SLOTS as u8, &self.gear, &gear::busy(&self.gear), p, true).is_some() }
+    pub fn forgeable(&self) -> usize { (0..PIECES as Piece).filter(|p| self.can_forge(*p)).count() }
+    /// Raise a piece. What is worn may go into a better one of itself, never into another.
+    pub fn forge(&mut self, p: Piece) -> bool {
+        let Some(cost) = notes::spend_of(gear::SLOTS as u8, &self.gear, &gear::busy(&self.gear), p, true) else { return false };
+        for (q, k) in cost { self.gear[q as usize] -= k }
+        self.gear[p as usize] += 1;
+        true
+    }
+    pub fn forge_all(&mut self) -> u32 { let mut k = 0; while let Some(p) = (0..PIECES as Piece).filter(|p| self.can_forge(*p)).min_by_key(|p| gear::grade(*p)) { if !self.forge(p) { break } k += 1 } k }
+    pub fn cast(&mut self, n: u32) -> Vec<Piece> {
+        if self.ot < n * DRAW { return vec![] }
+        self.ot -= n * DRAW;
+        let out: Vec<Piece> = (0..n).map(|_| gear::draw(&mut self.foundry)).collect();
+        for p in &out { self.gear[*p as usize] += 1 }
+        out
+    }
+    /// Starlight earned in this many seconds away
+    pub fn away(&self, secs: f64) -> f64 { let o = self.worn()[gear::OSTINATO]; self.rate * 0.2 * (1.0 + o.map_or(0.0, gear::value)) * secs.clamp(0.0, if o.is_some_and(gear::gold) { 57600.0 } else { 28800.0 }) }
     /// One grey quarter, already written down
     fn first_note(&mut self) { (self.notes, self.bars) = (vec![0; NOTES], Default::default()); self.notes[notes::FIRST as usize] = 1; self.bars[0].push(notes::FIRST) }
     /// How many of each note are written in a bar

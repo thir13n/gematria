@@ -4,6 +4,7 @@
 //! Everything else talks to the browser and only builds for WebAssembly.
 pub mod analysis;
 pub mod forms;
+pub mod gear;
 pub mod maps;
 pub mod notes;
 pub mod organic;

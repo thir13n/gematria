@@ -52,7 +52,9 @@ pub fn recipe(n: Note) -> Option<(u32, Option<(u8, u32)>)> {
     Some(match grade(n) { 0 => return None, 1 => (3, None), 2 => (1, Some((0, 2))), 4 => (1, Some((1, 2))), 6 => (1, Some((3, 2))), _ => (2, None) })
 }
 /// What would be used up to make this. With `keep`, nothing of another kind is taken from a bar.
-pub fn spend(own: &[u32], busy: &[u32], n: Note, keep: bool) -> Option<Vec<(Note, u32)>> {
+pub fn spend(own: &[u32], busy: &[u32], n: Note, keep: bool) -> Option<Vec<(Note, u32)>> { spend_of(KINDS, own, busy, n, keep) }
+/// The same, for anything that climbs these grades in this many kinds
+pub fn spend_of(kinds: u8, own: &[u32], busy: &[u32], n: u8, keep: bool) -> Option<Vec<(u8, u32)>> {
     let (need, any) = recipe(n)?;
     if own[n as usize - 1] < need { return None }
     let mut left = own.to_vec();
@@ -60,7 +62,7 @@ pub fn spend(own: &[u32], busy: &[u32], n: Note, keep: bool) -> Option<Vec<(Note
     let mut out = vec![(n - 1, need)];
     if let Some((g, k)) = any { for _ in 0..k {
         let spare = |p: Note| left[p as usize] as i64 - busy[p as usize] as i64;
-        let p = (0..KINDS).map(|k| k * GRADES + g).filter(|p| left[*p as usize] > 0 && (!keep || spare(*p) > 0)).max_by_key(|p| (spare(*p) > 0, spare(*p), left[*p as usize]))?;
+        let p = (0..kinds).map(|k| k * GRADES + g).filter(|p| left[*p as usize] > 0 && (!keep || spare(*p) > 0)).max_by_key(|p| (spare(*p) > 0, spare(*p), left[*p as usize]))?;
         left[p as usize] -= 1;
         match out.iter_mut().find(|o| o.0 == p) { Some(o) => o.1 += 1, None => out.push((p, 1)) }
     } }

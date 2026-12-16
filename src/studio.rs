@@ -2,12 +2,14 @@
 use crate::app::{fmt, App};
 use crate::audio::Cue;
 use crate::forms::{self, Item, *};
+use crate::gear::{self, Piece};
 use crate::notes::{self, Note};
 use crate::sim::SLOTS;
 use crate::ui::{esc, hex, Sheet, CLOSE};
 
 pub const OT: &str = r#"<svg class="ot" viewBox="-12 -12 24 24" aria-hidden="true"><circle r="9.5"/><circle r="5"/><circle r="1.6"/></svg>"#;
 const COMPASS: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><circle cy="8" r="30" opacity=".5"/><path d="M0 -36L-18 30M0 -36L20 26M-9 -4H10"/><circle cy="-38" r="4"/></svg>"#;
+const FOUNDRY: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><path d="M-26 -22H26L18 14C16 24 -16 24 -18 14ZM-26 -22L-36 -30M0 22V34M-18 36H18"/><path d="M-8 -34C-12 -38 -4 -40 -8 -44M8 -34C4 -38 12 -40 8 -44" opacity=".6"/></svg>"#;
 const QUILL: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><path d="M-30 36C-18 6 6 -30 34 -38C32 -10 8 16 -18 20M-30 36L10 -14"/><path d="M-36 38H6" opacity=".5"/></svg>"#;
 /// A still picture of a shape, painted when its sheet goes up
 pub fn pic(i: Item) -> String { format!(r#"<canvas data-g="{i}" aria-hidden="true"></canvas>"#) }
@@ -23,12 +25,12 @@ fn share(p: f64) -> String { let v = p * 100.0; if v < 9.95 { format!("{v:.1}%")
 impl App {
     fn head(&self, tab: u8) -> String {
         format!(r#"<div class="hd"><h2>Studio</h2><span class="otv num" aria-label="{0} Overtones">{OT}{0}</span>{CLOSE}</div><div class="tabs" role="group" aria-label="Studio">{1}</div>"#, fmt(self.sv.ot as f64),
-            [("Shapes", self.sv.makeable()), ("Notes", self.sv.mergeable() > 0), ("Draw", self.sv.ot >= DRAW)].iter().enumerate().map(|(i, (t, dot))| format!(r#"<button data-a="tab" data-i="{i}" aria-pressed="{}"{}>{t}</button>"#, i as u8 == tab, if *dot { r#" class="dot""# } else { "" })).collect::<String>())
+            [("Shapes", self.sv.makeable()), ("Notes", self.sv.mergeable() > 0), ("Gear", self.sv.forgeable() > 0), ("Draw", self.sv.ot >= DRAW)].iter().enumerate().map(|(i, (t, dot))| format!(r#"<button data-a="tab" data-i="{i}" aria-pressed="{}"{}>{t}</button>"#, i as u8 == tab, if *dot { r#" class="dot""# } else { "" })).collect::<String>())
     }
     pub fn studio(&mut self, tab: u8) {
         if self.home.is_some() { return self.toast("The Studio is closed during a challenge: everyone plays with the same shapes.") }
         self.countdown = None;
-        let body = match tab { 0 => self.shapes(), 1 => self.writing(), _ => self.drawing() };
+        let body = match tab { 0 => self.shapes(), 1 => self.writing(), 2 => self.wardrobe(), _ => self.drawing() };
         let html = self.head(tab) + &body;
         self.show(Sheet::Studio(tab), &html);
     }
@@ -136,7 +138,7 @@ impl App {
     pub fn rewritten(&mut self, say: &str) {
         if let Some(r) = &mut self.run { if self.home.is_none() { r.music = self.sv.music() } }
         self.save();
-        if matches!(self.sheet, Some(Sheet::Studio(1))) { let e: web_sys::Element = crate::ui::el("sheet"); let y = e.scroll_top(); self.studio(1); e.set_scroll_top(y) }
+        if matches!(self.sheet, Some(Sheet::Studio(1))) { self.studio_stay(1) }
         if !say.is_empty() { self.toast(say) }
     }
     pub fn write_note(&mut self, n: Note) {
@@ -191,19 +193,89 @@ impl App {
         }
         if at < 0.1 { self.toast("Write a note in a bar first.") }
     }
+    /// Show a tab again without losing the place in it
+    pub fn studio_stay(&mut self, tab: u8) { let e: web_sys::Element = crate::ui::el("sheet"); let y = e.scroll_top(); self.studio(tab); e.set_scroll_top(y) }
+    // ---- gear ----
+    fn wardrobe(&self) -> String {
+        let worn = self.sv.worn();
+        let own = &self.sv.gear;
+        let at = self.slot;
+        let m = |p: Piece| format!(r#"<canvas data-m="{p}" aria-hidden="true"></canvas>"#);
+        let c = |p: Piece| format!("--k:{}", hex(gear::col(p)));
+        let slots: String = (0..gear::SLOTS).map(|s| { let a = s as f64 / 8.0 * std::f64::consts::TAU; let (x, y) = (a.sin() * 38.5, -a.cos() * 39.0); let dot = (0..gear::GRADES).any(|g| self.sv.can_forge(s as u8 * gear::GRADES + g));
+            format!(r#"<button class="sock{}{}" style="left:{:.1}%;top:{:.1}%;{}" data-a="slot" data-i="{s}" aria-pressed="{}" aria-label="{}, {}"><span>{}</span>{}</button>"#, if worn[s].is_none() { " none" } else { "" }, if dot { " dot" } else { "" }, 50.0 + x, 46.5 + y, worn[s].map_or(String::new(), c), s == at, gear::NAMES[s], worn[s].map_or("empty".into(), gear::title), worn[s].map_or("<i>+</i>".into(), m), gear::NAMES[s]) }).collect();
+        let first = at as u8 * gear::GRADES;
+        let about = match worn[at] {
+            Some(p) => {
+                let next = (gear::grade(p) + 1..gear::GRADES).find(|g| !notes::plus(*g)).map(|g| at as u8 * gear::GRADES + g);
+                format!(r#"<div class="worn" style="{}">{}<div><b>{}</b><small>{}{}</small></div></div><p>{}</p>{}"#, c(p), m(p), gear::NAMES[at], gear::title(p).replace(&format!(" {}", gear::NAMES[at]), ""), ", worn", gear::what(p, self.sv.clef), next.map_or(String::new(), |n| format!(r#"<p class="fine">{}: {}</p>"#, gear::title(n).split(' ').next().unwrap_or(""), if gear::gold(n) { gear::what(n, self.sv.clef) } else { gear::short(n) })))
+            }
+            None => format!(r#"<div class="worn" style="--k:#8a82a8">{}<div><b>{}</b><small>Nothing worn yet</small></div></div><p>{}</p>"#, m(first), gear::NAMES[at], gear::what(first, self.sv.clef)),
+        };
+        let clefs = if at == gear::CLEF { format!(r#"<div class="tabs" role="group" aria-label="Which clef">{}</div>"#, gear::CLEFS.iter().enumerate().map(|(i, n)| format!(r#"<button data-a="clef" data-i="{i}" aria-pressed="{}">{n}</button>"#, i == self.sv.clef)).collect::<String>()) } else { String::new() };
+        // each piece of this kind, and what it could be raised to
+        let cells: String = (0..gear::GRADES).rev().map(|g| first + g).filter(|p| own[*p as usize] > 0).map(|p| {
+            let up = p + 1;
+            let can = !gear::gold(p) && self.sv.can_forge(up);
+            let (need, any) = if gear::gold(p) { (0, None) } else { notes::recipe(up % gear::GRADES).unwrap_or((0, None)) };
+            let how = if gear::gold(p) { String::new() } else { format!("<small>{need}{} makes {}</small>", any.map_or(String::new(), |(g, k)| format!(" and any {k} {}", crate::forms::TIERS[notes::tier(g)].to_lowercase())), if gear::gold(up) { "gold".into() } else { gear::title(up).replace(&format!(" {}", gear::NAMES[at]), "").to_lowercase() }) };
+            let inside = format!(r#"<em class="num">×{}</em>{}{}<b class="num">{}</b>{}"#, own[p as usize], if gear::plus(p) { "<u>+1</u>" } else { "" }, m(p), gear::short(p), if can { r#"<span class="tag">Raise</span>"#.to_string() } else { how });
+            if can { format!(r#"<button class="cell rdy" style="{}" data-a="forge" data-i="{up}" aria-label="Raise to {}">{inside}</button>"#, c(p), gear::title(up)) } else { format!(r#"<span class="cell" style="{}">{inside}</span>"#, c(p)) }
+        }).collect();
+        let ready = self.sv.forgeable();
+        format!(r#"<div class="ring"><canvas data-p="gyro"></canvas>{slots}</div><div class="card">{about}{clefs}</div>{}{}"#,
+            if ready > 0 { format!(r#"<div class="row" style="margin-top:10px"><button class="btn gold" data-a="forgeall">Raise all<small>{ready} kind{} ready</small></button></div>"#, if ready == 1 { "" } else { "s" }) } else { String::new() },
+            if cells.is_empty() { r#"<div class="row" style="margin-top:10px"><button class="btn alt" data-a="tool" data-i="2">Cast gear at the Foundry</button></div>"#.into() } else { format!(r#"<h3>Your {}s</h3><div class="cells">{cells}</div>"#, gear::NAMES[at]) })
+    }
+    /// Ophanim has changed what it wears
+    pub fn dressed(&mut self) { if let Some(r) = &mut self.run { if self.home.is_none() { (r.worn, r.clef) = (self.sv.worn(), self.sv.clef) } } self.save() }
+    pub fn forge(&mut self, p: Piece) {
+        if self.home.is_some() || p as usize >= gear::PIECES || !self.sv.forge(p) { return }
+        self.slot = gear::slot(p);
+        self.cue(if gear::tier(p) >= 2 { Cue::Perfect } else { Cue::Buy }, -3);
+        self.dressed();
+        self.studio_stay(2);
+        self.toast(&format!("{} made.", gear::title(p)));
+    }
+    pub fn forge_all(&mut self) {
+        if self.home.is_some() { return }
+        let k = self.sv.forge_all();
+        self.cue(Cue::Perfect, -3);
+        self.dressed();
+        self.studio_stay(2);
+        self.toast(&format!("{k} piece{} raised.", if k == 1 { "" } else { "s" }));
+    }
+    pub fn draw_gear(&mut self, n: u32) {
+        if self.home.is_some() { return }
+        let got = self.sv.cast(n);
+        if got.is_empty() { return }
+        self.dressed();
+        self.cloud_soon();
+        let m = |p: Piece| format!(r#"<canvas data-m="{p}" aria-hidden="true"></canvas>"#);
+        let c = |p: Piece| format!("--k:{}", hex(gear::col(p)));
+        let best = got.iter().copied().max_by_key(|p| gear::grade(*p)).unwrap();
+        self.slot = gear::slot(best);
+        let cells: String = got.iter().enumerate().map(|(k, p)| format!(r#"<span class="cell in" style="{};--d:{}ms">{}<b>{}</b></span>"#, c(*p), k * 130, m(*p), gear::NAMES[gear::slot(*p)])).collect();
+        let left = (self.sv.ot / DRAW).min(10);
+        let end = got.len() * 130;
+        let ready = self.sv.forgeable();
+        let again = if left > 0 { format!(r#"<button class="btn alt" data-a="draw" data-n="{left}">Draw {left} more<small class="num">{OT}{}</small></button>"#, left * DRAW) } else { String::new() };
+        self.show(Sheet::Reveal, &format!(r#"<div class="hd"><h2>The Foundry</h2>{CLOSE}</div><div class="big in" style="{};--d:{end}ms">{}<b>{}</b><small>{}</small></div><div class="cells five">{cells}</div><div class="in" style="--d:{}ms"><div class="row" style="margin-top:14px"><button class="btn gold" data-a="tab" data-i="2">See your gear{}</button>{again}</div></div>"#, c(best), m(best), gear::title(best), if self.sv.worn()[gear::slot(best)] == Some(best) { "Worn now".into() } else { format!("You have {}", self.sv.gear[best as usize]) }, end + 120, if ready > 0 { format!("<small>{ready} ready to raise</small>") } else { String::new() }));
+        self.cue(if gear::tier(best) >= 2 { Cue::Perfect } else { Cue::Buy }, -3);
+    }
     fn drawing(&self) -> String {
-        let quill = self.tool == 1;
-        let l = if quill { &self.sv.quill } else { &self.sv.luck };
+        let (quill, foundry) = (self.tool == 1, self.tool == 2);
+        let l = if quill { &self.sv.quill } else if foundry { &self.sv.foundry } else { &self.sv.luck };
         let n = (self.sv.ot / DRAW).min(10);
         let many = n.max(2);
         let odds: String = ODDS.iter().map(|o| format!("{o}%")).chain(["Made".into()]).enumerate().map(|(i, o)| format!(r#"<span style="--k:{}"><i></i>{}<b class="num">{o}</b></span>"#, hex(TIER_COL[i]), TIERS[i])).collect();
-        let kinds: String = if quill { notes::ODDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * notes::GRADES; format!(r#"<span><canvas data-n="{i}"></canvas>{}<b class="num">{o}%</b></span>"#, notes::spec(i).name) }).collect() } else { KINDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * GRADES; format!(r#"<span style="{}">{}{}<b class="num">{o}%</b></span>"#, col(i), pic(i), name(i)) }).collect() };
+        let kinds: String = if foundry { gear::ODDS.iter().enumerate().map(|(i, o)| format!(r#"<span><canvas data-m="{}"></canvas>{}<b class="num">{o}%</b></span>"#, i as u8 * gear::GRADES, gear::NAMES[i])).collect() } else if quill { notes::ODDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * notes::GRADES; format!(r#"<span><canvas data-n="{i}"></canvas>{}<b class="num">{o}%</b></span>"#, notes::spec(i).name) }).collect() } else { KINDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * GRADES; format!(r#"<span style="{}">{}{}<b class="num">{o}%</b></span>"#, col(i), pic(i), name(i)) }).collect() };
         let tool = |i: u8, svg: &str, name: &str, what: &str| format!(r#"<button class="toolc" data-a="tool" data-i="{i}" aria-pressed="{}">{svg}<b>{name}</b><span>{what}</span></button>"#, self.tool == i);
         format!(r#"<div class="tools">{}{}</div><p style="margin-bottom:12px">{}</p><div class="row"><button class="btn gold" data-a="draw" data-n="1" {}>Draw 1<small class="num">{OT}{DRAW}</small></button><button class="btn gold" data-a="draw" data-n="{many}" {}>Draw {many}<small class="num">{OT}{}</small></button></div><dl class="facts"><dt>Blue or better</dt><dd class="num">within {}</dd><dt>Purple</dt><dd class="num">within {}</dd></dl><h3>Chances in each draw</h3><div class="odds">{odds}</div><div class="odds{}">{kinds}</div><p class="fine">Gold is never drawn, only made. Finish any song for 10 Overtones, won or lost. A rank cleared for the first time gives 10 more, a trial 50 more, your first weekly challenge each week 50, and Rebirth 200.</p>"#,
-            tool(0, COMPASS, "The Compass", "Draws shapes"), tool(1, QUILL, "The Quill", "Writes notes"),
-            if quill { if l.pulls == 0 { "Notes fight beside your shapes. The chorus sends them out." } else { "Six kinds of note for your bars." } } else if l.pulls == 0 { "Five draws to welcome you. At least two will be Circles." } else if n == 0 { "Finish a song and you have another draw." } else { "Circles, lines, triangles, squares and pentagons." },
+            tool(0, COMPASS, "The Compass", "Draws shapes"), tool(1, QUILL, "The Quill", "Writes notes") + &tool(2, FOUNDRY, "The Foundry", "Casts gear"),
+            if foundry { if l.pulls == 0 { "Eight musical markings for Ophanim to wear." } else { "Gear for Ophanim\u{2019}s eight slots." } } else if quill { if l.pulls == 0 { "Notes fight beside your shapes. The chorus sends them out." } else { "Six kinds of note for your bars." } } else if l.pulls == 0 { "Five draws to welcome you. At least two will be Circles." } else if n == 0 { "Finish a song and you have another draw." } else { "Circles, lines, triangles, squares and pentagons." },
             if n < 1 { "disabled" } else { "" }, if n < 2 { "disabled" } else { "" }, many * DRAW,
-            left(BLUE_BY, l.blue), left(PURPLE_BY, l.purple), if quill { " six" } else { "" })
+            left(BLUE_BY, l.blue), left(PURPLE_BY, l.purple), if foundry { " eight" } else if quill { " six" } else { "" })
     }
     pub fn draw_notes(&mut self, n: u32) {
         if self.home.is_some() { return }

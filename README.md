@@ -19,6 +19,10 @@ Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overto
 
 Six kinds of written note, drawn with the Quill and raised from grey to gold, fill up to four bars of four beats. Each quarter of the Chorus bar sends one of them up the staff in the rhythm it is written in, and a Chorus sends them all at once at double strength. A whole note is a wall, a half pushes back, a quarter strikes, eighths run, sixteenths swarm and a rest stuns.
 
+## Gear
+
+The Foundry casts eight musical markings for Ophanim: Clef, Arpeggio, Crescendo, Ostinato, Coda, Da Capo, Dal Segno and Fermata. They climb the same grades as notes, each does what the marking means, and the best of each is always worn.
+
 ## Layout
 
 | Path | What it is |
@@ -39,6 +43,7 @@ Six kinds of written note, drawn with the Quill and raised from grey to gold, fi
 | `src/ui.rs` | Menus and input |
 | `src/forms.rs`, `src/glyph.rs`, `src/studio.rs` | What can be collected, how it combines and is drawn, and the Studio |
 | `src/notes.rs` | The six notes, their grades and the bars they fit in |
+| `src/gear.rs` | Ophanim's gear and what each piece does |
 | `src/owner.rs` | The owner's page: players, and Overtones for testing. The server decides who sees it |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
 | `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |

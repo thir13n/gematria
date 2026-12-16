@@ -5,6 +5,7 @@ use crate::audio::{Audio, Cue};
 use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::forms;
+use crate::gear;
 use crate::notes;
 use crate::save::{Bag, Save, RANK_OT, SONG_OT, TRIAL_OT, WEEK_OT};
 use crate::organic::{self, Bonus};
@@ -97,7 +98,7 @@ pub struct App {
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, /// in the Studio: which tool draws, and which bar is being written
-    pub tool: u8, pub bar: usize, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
+    pub tool: u8, pub bar: usize, pub slot: usize, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
 /// Run something with the app; does nothing if it is already in use
@@ -132,7 +133,7 @@ pub fn boot() -> Result<(), JsValue> {
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
         cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
-        sheet: None, tool: 0, bar: 0, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
+        sheet: None, tool: 0, bar: 0, slot: 0, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
     ui::speed(a.sv.set.speed);
@@ -364,7 +365,7 @@ impl App {
         self.resize();
         let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro, collect: !s.week });
         run.auto_chorus = self.sv.set.chorus;
-        if !s.week { run.music = self.sv.music() }
+        if !s.week { run.music = self.sv.music(); (run.worn, run.clef) = (self.sv.worn(), self.sv.clef) }
         if s.week { run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
         self.run = Some(run);
         self.resize();
@@ -489,6 +490,7 @@ impl App {
             r.cur = rank + 1;
             if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; let n = format!("New stage open: {}.", self.songs[self.sv.un].title()); news = n }
             if let Some(k) = self.sv.ready().filter(|k| Some(*k) != was) { news = format!("Rebirth is ready: carry {} times the damage into map {}. {news}", crate::sim::REBORN, k + 1) } else if let Some(g) = maps::growth(rank + 1) { news = format!("{g} {news}") }
+            if self.sv.worn()[gear::CODA].is_some_and(gear::gold) { ot += forms::DRAW }
             self.bonus = (earned * 0.25).round();
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
@@ -589,6 +591,18 @@ impl App {
                     if boss { self.shake = 1.0; self.banner("Cacophony resolved".into(), format!("+{} starlight", fmt(pay)), gold) }
                 }
                 GameEvent::March { note, pitch, first } => { self.cue(Cue::Note(pitch, notes::kind(note)), -9 - pitch as i64); if first { let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, rgb(notes::col(note)), 0.4) } }
+                GameEvent::Pluck { x, y, pitch } => {
+                    let h = self.lay.heart;
+                    self.cue(Cue::Note(pitch, notes::SIXTEENTHS), -30 - pitch as i64);
+                    self.fx.push(Fx { k: FxKind::Chain { x: h.0 as f32, y: h.1 as f32, to: vec![(u32::MAX, x as f32, y as f32)], c: rgb(gear::col(self.sv.worn()[gear::ARPEGGIO].unwrap_or(0))) }, t: 0.0, d: 0.3 });
+                }
+                GameEvent::Gear(s) => {
+                    let c = rgb(gear::col(self.sv.worn()[s].unwrap_or(0)));
+                    let h = self.lay.heart;
+                    self.cue(Cue::Perfect, -40);
+                    for k in 0..3 { self.ring(h.0 as f32, h.1 as f32, 260.0 + 220.0 * k as f32, c, 0.5 + 0.2 * k as f32) }
+                    if s == gear::DA_CAPO { self.banner("Da Capo".into(), "Back to the beginning".into(), c) } else { self.float(h.0 as f32, h.1 as f32 - 190.0, gear::NAMES[s].into(), c, 34.0) }
+                }
                 GameEvent::Burst { x, y, r } => { self.ring(x as f32, y as f32, r as f32, GOLD, 0.45); self.spark(x as f32, y as f32, GOLD, 16, 320.0) }
                 GameEvent::Perfect => { self.cue(Cue::Perfect, -9); let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, GOLD, 0.4) }
                 GameEvent::Clash { x, y, spent } => {
@@ -828,6 +842,18 @@ impl App {
             let mut p = Path::new();
             p.circ(0.0, 0.0, 148.0);
             g.stroke(&p, 9.0, INK.a(0.8), 0.0);
+            // what it wears, going round it
+            if self.home.is_none() {
+                let worn = self.sv.worn();
+                let n = worn.iter().flatten().count();
+                for (k, w) in worn.iter().flatten().enumerate() {
+                    let (s, x) = (k as f32 / n as f32 * TAU - FRAC_PI_2 + if calm { 0.0 } else { t * 0.12 }).sin_cos();
+                    g.push();
+                    g.translate(x * 148.0, s * 148.0);
+                    self.art.piece(g, *w, 21.0);
+                    g.pop();
+                }
+            }
             if hp > 0.0 { let mut p = Path::new(); p.arc(0.0, 0.0, 148.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * hp.min(0.9999)); g.stroke(&p, 5.0, if hp > 0.4 { pc } else { BAD }, 0.7) }
             g.pop();
         }
@@ -1027,7 +1053,7 @@ impl App {
         self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
         let steady = self.run.as_ref().map_or(0.0, |r| r.steady);
         self.put("gs", if steady > 0.0 { format!("+{}/s", fmt(steady)) } else { String::new() });
-        ui::dot("bStu", self.home.is_none() && (self.sv.ot >= forms::DRAW || self.sv.makeable() || self.sv.mergeable() > 0));
+        ui::dot("bStu", self.home.is_none() && (self.sv.ot >= forms::DRAW || self.sv.makeable() || self.sv.mergeable() > 0 || self.sv.forgeable() > 0));
         self.put("w1", s);
         ui::shown("bReb", !self.song.week && self.sv.ready().is_some());
         self.refresh_prices();

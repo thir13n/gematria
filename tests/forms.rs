@@ -132,8 +132,8 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
     let mut seen = 0;
     let (mut at, mut mins) = (0usize, 0.0);
     for n in 1..=songs {
-        // a third of the draws go to the Quill
-        while s.ot >= DRAW { if (s.luck.pulls + s.quill.pulls) % 3 == 2 { s.quill(1); } else { s.draw(1); } }
+        // a fifth of the draws go to the Quill, and a fifth to the Foundry
+        while s.ot >= DRAW { match (s.luck.pulls + s.quill.pulls + s.foundry.pulls) % 5 { 2 => { s.quill(1); } 4 => { s.cast(1); s.forge_all(); if std::env::var("BARE").is_ok() { s.gear = vec![0; 64] } } _ => { s.draw(1); } } }
         if std::env::var("DEAF").is_ok() { s.notes = vec![0; 48]; s.bars = Default::default(); } else { s.merge_all(); s.compose(); }
         // combine: everything for the form in sight, then plain merges once there are more shapes than circles
         loop {
@@ -162,6 +162,7 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
         s.place_best();
         let mut r = Run::new(RunConfig { map: g.map.clone(), layout: lay.clone(), rank, base: g.base, pay: g.pay, mult: s.mult(), heart: s.heart, gyro: s.gyro, collect: true });
         r.music = s.music();
+        (r.worn, r.clef) = (s.worn(), 1);
         let (mut t, mut got) = (0.0, 0.0);
         while t < g.map.dur { t += 5.0; r.advance(&s.crew, t.min(g.map.dur)); s.gold += r.earned - got; got = r.earned; shop(&mut s) }
         mins += g.map.dur / 60.0;
@@ -248,4 +249,48 @@ fn the_chorus_sends_out_the_bars_in_order() {
     assert!(go(vec![vec![w], vec![q, q]], [3, 3, 3]).0.len() > a.len() * 2);
     // every kind, grey and gold, does something
     for k in 0..6u8 { for g in [0, 7] { let n = k * 8 + g; let (s, d) = go(vec![vec![n]], [0; 3]); assert!(!s.is_empty() && d > 0.0, "{}", notes::title(n)); println!("{:18} {d:9.0} a beat {:8.0}", notes::title(n), d / s.len() as f64 / notes::beats(n) as f64) } }
+}
+
+use gematria::gear::{self, Piece};
+fn piece(t: &str) -> Piece { (0..64u8).find(|p| gear::title(*p) == t).unwrap_or_else(|| panic!("no {t}")) }
+#[test]
+fn gear_climbs_and_the_best_is_worn() {
+    for p in 0..64u8 { if gear::grade(p) > 0 { assert!(gear::value(p) >= gear::value(p - 1), "{}", gear::title(p)) } }
+    for s in 0..8u8 { for (a, b) in [(0, 1), (1, 3), (3, 5), (5, 7)] { assert!(gear::value(s * 8 + a) < gear::value(s * 8 + b)) } }
+    let mut s = new();
+    assert!(s.worn().iter().all(|w| w.is_none()));
+    s.gear[piece("Grey Coda") as usize] = 4;
+    assert!(s.forge(piece("Green Coda")));
+    assert_eq!(s.worn()[gear::CODA], Some(piece("Green Coda")));
+    // a +1 takes any two greys, but never one that is worn
+    s.gear[piece("Grey Clef") as usize] = 1;
+    assert!(!s.can_forge(piece("Green Coda +1")));
+    s.gear[piece("Grey Clef") as usize] = 2;
+    assert!(s.forge(piece("Green Coda +1")));
+    assert_eq!((s.worn()[gear::CLEF], s.gear[piece("Grey Coda") as usize]), (Some(piece("Grey Clef")), 0));
+    s.gear[piece("Golden Ostinato") as usize] = 1;
+    s.rate = 1.0;
+    assert_eq!(s.away(1e9), 0.2 * 4.0 * 57600.0);
+}
+#[test]
+fn every_piece_of_gear_does_its_work() {
+    let m: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
+    let go = |wear: &[&str], base: f64, heart: u32| {
+        let mut r = Run::new(RunConfig { map: Rc::new(m["dreaming"].clone()), layout: maps::build(0, false, 0), rank: 1, base, pay: 1.0, mult: 1.0, heart, gyro: [0; 3], collect: true });
+        for w in wear { let p = piece(w); r.worn[gear::slot(p)] = Some(p) }
+        let mut c: Crew = [None; SLOTS];
+        for i in 0..6 { c[i] = Some(Tower::of(3, 12)) }
+        let (mut plucks, mut used, mut t, mut fell) = (0, [0; 8], 0.0, 0.0);
+        while t < m["dreaming"].dur { t += 0.1; r.advance(&c, t); if r.broken && fell == 0.0 { fell = t } for e in r.events.drain(..) { match e { GameEvent::Pluck { .. } => plucks += 1, GameEvent::Gear(s) => used[s] += 1, _ => {} } } }
+        (plucks, used, if fell == 0.0 { 999.0 } else { fell }, r.kills, r.dealt.iter().sum::<f64>())
+    };
+    let bare = go(&[], 30.0, 3);
+    assert!(bare.2 < 999.0 && bare.0 == 0 && bare.1 == [0; 8], "{bare:?}");
+    assert!(go(&["Grey Arpeggio"], 30.0, 3).0 > 10);
+    let (seg, cap, hold) = (go(&["Purple Dal Segno"], 30.0, 3), go(&["Golden Da Capo"], 30.0, 3), go(&["Blue Fermata"], 30.0, 3));
+    assert!(seg.1[gear::DAL_SEGNO] >= 1 && seg.2 > bare.2, "{seg:?} {bare:?}");
+    assert!(cap.1[gear::DA_CAPO] == 1 && cap.2 > bare.2);
+    assert!(hold.1[gear::FERMATA] >= 2 && hold.2 >= bare.2);
+    let (all, loud, clef) = (go(&[], 30.0, 900), go(&["Golden Crescendo"], 30.0, 900), go(&["Golden Clef"], 30.0, 900));
+    assert!(loud.3 > all.3 && clef.4 > all.4);
 }
