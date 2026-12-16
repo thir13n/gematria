@@ -198,6 +198,19 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
     log
 }
 
+/// However far someone goes, there is always losing to do and always a next map to reach
+#[test]
+fn long_play_neither_runs_away_nor_locks_up() {
+    for seed in [2, 3] {
+        let l = play(seed, 900, false);
+        for n in (300..900).step_by(200) {
+            let won = l.won[n..n + 200].iter().filter(|w| **w).count();
+            let maps = l.reborn.iter().filter(|r| (n + 1..=n + 200).contains(*r)).count();
+            assert!((80..160).contains(&won) && (1..=10).contains(&maps), "seed {seed}, songs {n} to {}: {won} won, {maps} maps", n + 200);
+        }
+    }
+}
+
 use gematria::notes::{self, Note};
 fn note(t: &str) -> Note { (0..48u8).find(|n| notes::title(*n) == t).unwrap_or_else(|| panic!("no {t}")) }
 #[test]

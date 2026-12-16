@@ -408,7 +408,22 @@ const LEAK: f64 = 1.5;
 const NOTE: f64 = 90.0;
 /// How strong a collection the notes at a rank are made for, beside a full set of perfect forms
 /// On later maps this eases for a while, because the first few perfect forms take longest to come.
-pub fn expected(rank: u32) -> f64 { 0.3 * 1.08f64.powi(rank as i32 - 1).min(3.3) * 1.02f64.powi((rank as i32 - 17).max(0)) / [1.0, 1.0, 3.0, 5.0, 8.0, 10.0][crate::maps::step(rank).min(5) as usize] }
+pub fn expected(rank: u32) -> f64 {
+    let map = crate::maps::step(rank);
+    0.3 * 1.08f64.powi(rank as i32 - 1).min(3.3) * 1.05f64.powi((rank.min(LEVEL * crate::maps::STEP) as i32 - 17).max(0)) / [1.0, 1.0, 3.0, 5.0, 8.0, 10.0][map.min(5) as usize] * level(map)
+}
+/// From this map on, notes toughen exactly as fast as Rebirth and the starlight it leaves strengthen a player.
+/// Any fixed rate drifts in the end: too easy, or a wall nobody could get past.
+pub const LEVEL: u32 = 9;
+fn level(map: u32) -> f64 {
+    if map <= LEVEL { return 1.0 }
+    // damage at the levels this map's first starlight buys, shared between eighteen circles
+    let start = |m: u32| { let l = 1.0 + (legacy(m, 5.0, fan_mult(fans_at(m))) / 18.0 * 0.17 / 9.0).ln() / 1.17f64.ln(); (1.0 + 0.22 * (l - 1.0)) * 1.6f64.powf(l / 10.0) };
+    let gain = REBORN.powi((map - LEVEL) as i32) * start(map) / start(LEVEL);
+    let tough = 1.5f64.powi(((map - LEVEL) * crate::maps::STEP) as i32) * wall(map) / wall(LEVEL);
+    // and the collection goes on growing for a while, until it is all gold
+    gain / tough * (1.0 + 2.5 * (1.0 - 0.9f64.powi((map - LEVEL) as i32)))
+}
 /// Within a map the ranks climb steadily to the trial, so there is always a next one just out of reach
 fn climb_in(rank: u32) -> f64 { 1.8f64.powi(((rank - 1) % crate::maps::STEP) as i32) / if is_trial(rank) { 12.0 } else { 1.0 } }
 pub struct Run {
@@ -927,16 +942,16 @@ impl Run {
 }
 /// The strongest shape standing, which sets how hard taps and perfect notes land
 fn best(crew: &Crew) -> f64 { crew.iter().flatten().map(|c| c.might()).fold(0.0, f64::max).max(if crew.iter().flatten().next().is_none() { 1.0 } else { 0.0 }) }
-/// Spend on the cheapest level again and again; returns the slots that went up.
+/// Spend on the cheapest level again and again, until nothing more can be afforded; returns the slots that went up, once each.
 pub fn auto_buy(gold: &mut f64, crew: &mut Crew) -> Vec<usize> {
     let mut out = vec![];
-    for _ in 0..12 {
+    for _ in 0..20_000 {
         let best = crew.iter().enumerate().filter_map(|(i, c)| c.map(|c| (lvl_cost(c.lvl), i))).fold(None, |b: Option<(f64, usize)>, c| if b.map_or(true, |b| c.0 < b.0) { Some(c) } else { b });
         let Some((cost, i)) = best else { break };
         if cost > *gold { break }
         *gold -= cost;
         crew[i].as_mut().unwrap().lvl += 1;
-        out.push(i);
+        if !out.contains(&i) { out.push(i) }
     }
     out
 }

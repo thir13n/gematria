@@ -122,8 +122,10 @@ pub fn fmt(n: f64) -> String {
     const U: [&str; 9] = ["K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc"];
     let mut i = 0;
     n /= 1000.0;
-    while n >= 1000.0 && i < U.len() - 1 { n /= 1000.0; i += 1 }
-    format!("{:.*}{}", if n < 10.0 { 2 } else if n < 100.0 { 1 } else { 0 }, n, U[i])
+    while n >= 1000.0 && i < U.len() + 675 { n /= 1000.0; i += 1 }
+    // past the named ones, aa, ab, ac and so on
+    let u = U.get(i).map_or_else(|| { let k = i - U.len(); [k / 26, k % 26].map(|k| (b'a' + k as u8) as char).iter().collect() }, |u| u.to_string());
+    format!("{:.*}{u}", if n < 10.0 { 2 } else if n < 100.0 { 1 } else { 0 }, n)
 }
 pub fn mmss(s: f64) -> String { let s = s.max(0.0).round() as u32; format!("{}:{:02}", s / 60, s % 60) }
 
