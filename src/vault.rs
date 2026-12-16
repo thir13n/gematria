@@ -26,7 +26,7 @@ pub struct Ledger { /// whose it is, and how many things have ever been written 
     who: String, n: u64, lines: Vec<Line>, #[serde(skip)] busy: bool, /// the account's collection has been seen since the page opened
     #[serde(skip)] pub known: bool }
 #[derive(Deserialize, Clone)]
-pub struct Vault { own: Vec<u32>, notes: Vec<u32>, gear: Vec<u32>, ot: u32, #[serde(default)] skins: Vec<u8>, luck: [(u32, u32, u32); 3] }
+pub struct Vault { own: Vec<u32>, notes: Vec<u32>, gear: Vec<u32>, ot: u32, #[serde(default)] gifts: u32, #[serde(default)] skins: Vec<u8>, luck: [(u32, u32, u32); 3] }
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Prize { pub week: u32, pub tier: usize, pub place: u32, pub of: u32, pub prize: u32, pub now: usize }
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -110,6 +110,8 @@ impl App {
     pub fn settled_in(&mut self, v: &Vault) {
         let all = |s: &Save| (s.own.clone(), s.notes.clone(), s.gear.clone(), s.ot, s.skins.clone());
         let was = all(&self.sv);
+        if v.gifts > self.sv.gifts { let n = v.gifts - self.sv.gifts; self.toast(&format!("You’ve been given {} Overtones!", crate::app::fmt(n as f64))) }
+        self.sv.gifts = v.gifts;
         adopt(&mut self.sv, v);
         for l in &self.ledger.lines.clone() { redo(&mut self.sv, &l.deed) }
         if was == all(&self.sv) { return }

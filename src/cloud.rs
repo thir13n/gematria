@@ -50,6 +50,8 @@ impl Cloud {
     pub fn load() -> Self { Cloud { meta: Meta::load(), ..Default::default() } }
     pub fn id(&self) -> &str { &self.meta.id }
     pub fn set_tier(&mut self, t: usize) { if self.meta.tier != t { self.meta.tier = t; self.meta.store() } }
+    /// The server's word, not a thing kept here
+    pub fn owner(&self) -> bool { self.signed_in() && self.owner }
     pub fn signed_in(&self) -> bool { !self.meta.name.is_empty() }
 }
 
@@ -113,7 +115,7 @@ impl App {
     pub fn cloud_agreed(&self) { if self.cloud.signed_in() && self.agreed { spawn_local(async { let _ = ask::<serde_json::Value>("agree", json!({ "agreed": crate::gate::VERSION })).await; }) } }
     pub fn cloud_boot(&mut self) { self.who(); if self.cloud.signed_in() { self.cloud.busy = true; self.cloud.last = js_sys::Date::now(); check() } }
     /// The line on the title screen
-    fn who(&self) { crate::ui::text("who", &if self.cloud.signed_in() { format!("Playing as {}", self.cloud.meta.name) } else { "Sign in or create an account".into() }) }
+    fn who(&mut self) { self.owner_button(); crate::ui::text("who", &if self.cloud.signed_in() { format!("Playing as {}", self.cloud.meta.name) } else { "Sign in or create an account".into() }) }
     pub fn signed_out(&mut self) {
         if !self.cloud.signed_in() { return }
         self.cloud.meta.name.clear();
@@ -123,7 +125,7 @@ impl App {
         self.toast("You have been signed out. Sign in to keep saving to your account.");
     }
     /// This is who is playing now
-    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; let was = m.name.clone(); (m.id, m.name) = (s.id.clone(), s.name.clone()); let new = m.name != was; m.store(); (self.cloud.google, self.cloud.owner) = (s.google, s.owner); self.who(); if new { self.cloud_agreed() } }
+    fn adopt(&mut self, s: &State) { let m = &mut self.cloud.meta; let was = m.name.clone(); let same = m.id == s.id && !was.is_empty(); (m.id, m.name) = (s.id.clone(), s.name.clone()); let new = m.name != was; m.store(); (self.cloud.google, self.cloud.owner) = (s.google, s.owner); self.who(); if new { self.cloud_agreed(); if same { let n = s.name.clone(); self.toast(&format!("Your username is now {n}.")) } } }
     fn settle(&mut self, s: State) -> Verdict {
         let same = self.cloud.meta.id == s.id && self.cloud.meta.owned;
         let here = Here { same, blank: self.main(|sv| sv.blank()), rev: self.cloud.meta.rev, n: self.sv.n };
@@ -200,10 +202,9 @@ impl App {
             View::Recover => format!(r#"<div class="hd"><h2>Use a recovery code</h2>{CLOSE}</div><p>This is the code you were given when you made your account.</p>{}{}{NOTE}<div class="row"><button class="btn gold" id="gorec" data-acc data-a="acc-recover">Sign in</button><button class="btn alt" data-acc data-a="account">Back</button></div>{}"#,
                 field("uname", "Username", "gorec", r#"maxlength="16" autocomplete="username""#), field("ucode", "Recovery code", "gorec", r#"maxlength="40" autocomplete="off" aria-describedby="anote""#), google_box("Lost the code too?", "If you linked a Google account, it can sign you in.")),
             View::Code => format!(r#"<div class="hd"><h2>Save this code</h2></div><p>If you ever lose your passkey, this gets you back into <b>{name}</b>. Keep it somewhere safe: we cannot show it again.</p><p class="code num" id="ccode">{}</p>{NOTE}<div class="row"><button class="btn alt" data-a="acc-copy">Copy</button><button class="btn gold" data-a="acc-saved">I’ve saved it</button></div>{}"#, self.cloud.code, if self.cloud.google || self.cloud.found.is_some() { String::new() } else { google_box("Add a second way back", "Link a Google account and you can get in without the passkey or the code.") }),
-            View::Me => format!(r#"<div class="hd"><h2>{name}</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn alt" id="goname" data-acc data-a="acc-name">Change username</button></div><h3>Signing in</h3><div class="row"><button class="btn alt" data-acc data-a="acc-add">Add a passkey<small>For this device</small></button><button class="btn alt" data-acc data-a="acc-code">New recovery code<small>Replaces the old one</small></button></div><div class="row" style="margin-top:8px"><button class="btn alt" data-acc data-a="acc-out">Sign out</button></div>{}{}<details><summary>Delete account</summary><p>This removes your username, saved progress and scores from our server for good. Progress on this device stays.</p>{}<div class="row" style="margin-top:10px"><button class="btn alt" id="godel" data-acc data-a="acc-delete">Delete my account</button></div></details>"#,
+            View::Me => format!(r#"<div class="hd"><h2>{name}</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn alt" id="goname" data-acc data-a="acc-name">Change username</button></div><h3>Signing in</h3><div class="row"><button class="btn alt" data-acc data-a="acc-add">Add a passkey<small>For this device</small></button><button class="btn alt" data-acc data-a="acc-code">New recovery code<small>Replaces the old one</small></button></div><div class="row" style="margin-top:8px"><button class="btn alt" data-acc data-a="acc-out">Sign out</button></div>{}<details><summary>Delete account</summary><p>This removes your username, saved progress and scores from our server for good. Progress on this device stays.</p>{}<div class="row" style="margin-top:10px"><button class="btn alt" id="godel" data-acc data-a="acc-delete">Delete my account</button></div></details>"#,
                 if self.cloud.settled { "Your progress is saved to your account as you play." } else { "Your account cannot be reached right now. Progress is safe on this device and will catch up." },
                 field("uname", "Username", "goname", &format!(r#"maxlength="16" autocomplete="username" value="{name}""#)),
-                if self.cloud.owner { r#"<h3>Owner</h3><div class="row"><button class="btn gold" data-a="owner">Players and Overtones</button></div>"# } else { "" },
                 if self.cloud.google { r#"<h3>Google backup</h3><p>A Google account is linked. It can sign you in if you lose your passkey and recovery code.</p><div class="row"><button class="btn alt" data-acc data-a="acc-goff">Remove Google backup</button></div>"#.into() } else { google_box("Google backup", "Link a Google account and you can get back in even without your passkey or recovery code. We do not keep your name or email.") }, field("dname", "Type your username to confirm", "godel", r#"maxlength="16" autocomplete="off""#)),
             View::Choose => {
                 let there: Save = self.cloud.found.as_ref().and_then(|s| s.save.as_deref()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();

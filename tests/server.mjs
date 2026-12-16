@@ -82,7 +82,7 @@ for (const [what, m] of [['no save', { n: 1, base: 1 }], ['text', { n: 1, base: 
 is('too big', (await a.post('save', { device: a.device, n: 9, base: 4, save: { x: 'y'.repeat(61_000) } })).status, 413);
 is('apart', await st(b), [0, false, 0, null]);
 r = await a.post('erase', { device: a.device }); is('erased', [r.rev, await st(a)], [5, [5, true, 0, null]]);
-const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree', 'owner', 'grant', 'vault', 'draw']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
+const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree', 'owner', 'grant', 'player', 'vault', 'draw']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
 g.cookie = '__Host-gematria=' + enc(crypto.getRandomValues(new Uint8Array(32))); is('made-up cookie', (await g.post('state')).status, 401);
 // ---- who may ask ----
 is('another site', (await a.post('state', {}, { origin: 'https://evil.example' })).status, 403); is('no site', (await a.post('state', {}, { origin: '' })).status, 403);
@@ -121,7 +121,7 @@ if ((await new Player().post('google')).client === 'test-client') {
   const own = Array(52).fill(0); own[0] = 1; own[43] = 2; const p = new Player(); await p.join(N('Cat')); const old = { gold: 5, maps: 3 }, fresh = { gold: 1, maps: 1, own, ranks: { space: { cur: 4, best: 7 } }, luck: { pulls: 12 } };
   r = await p.post('save', { device: p.device, n: 1, base: 0, save: old }); r = await p.post('save', { device: p.device, n: 2, base: r.rev, save: fresh }); is('collect: a newer save', r.rev, 2);
   is('collect: an old page cannot undo it', (await p.post('save', { device: p.device, n: 3, base: 2, save: old })).status, 409);
-  is('owner: not just anyone', [(await p.post('owner')).status, (await p.post('grant', { n: 100 })).status, (await p.post('state')).owner], [403, 403, false]);
+  is('owner: not just anyone', [(await p.post('player', { id: 'x', do: 'ban' })).status, (await p.post('owner')).status, (await p.post('grant', { n: 100 })).status, (await p.post('state')).owner], [403, 403, 403, false]);
   const o = new Player(); const j = await o.join('owner_test');
   if (j.status === 200) {
     is('owner: known by name', [(await o.post('state')).owner, !!(await o.post('vault', { device: o.device })).vault && (await o.post('grant', { n: 100 })).vault.ot, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, 150, 400, 400]);
@@ -134,7 +134,22 @@ if ((await new Player().post('google')).client === 'test-client') {
     await o.post('grant', { n: 2000 });
     r = await o.post('vault', { device: o.device, ops: [{ n: 11, t: 'skin', id: 4 }, { n: 12, t: 'skin', id: 4 }, { n: 13, t: 'skin', id: 27 }, { n: 14, t: 'skin', id: 26 }, { n: 15, t: 'skin', id: 0 }] }); is('skins: once each, and only for what they cost', [r.vault.skins, r.vault.ot, r.refused], [[4, 26], 152, 3]);
     is('skins: kept when starting over', [(await o.post('erase', { device: o.device })).rev > 0, (await o.post('vault', { device: o.device })).vault.skins], [true, [4, 26]]);
-    const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,draws,made,map,name,perfect,rank');
+    const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,banned,draws,id,made,map,name,ot,owner,perfect,rank,stars');
+    // the buttons beside each player
+    const v = new Player(), vn = N('Zed'); const made = await v.join(vn);
+    const find = (l, id) => l.players.find(x => x.id === id), vid = made.id;
+    is('players: no gift before there is anywhere to put it', (await o.post('player', { id: vid, do: 'gift' })).status, 409);
+    const held = (await v.post('vault', { device: v.device })).vault.ot;
+    r = await o.post('player', { id: vid, do: 'gift' }); is('players: a gift of 500', [find(r, vid).ot - held, (await v.post('vault', { device: v.device })).vault.gifts], [500, 500]);
+    r = await o.post('player', { id: vid, do: 'rename' }); const nn = find(r, vid).name;
+    is('players: a name nobody picked', [/^[A-Z][a-z]+[A-Z][a-z]+\d{3}$/.test(nn) && nn.length <= 16, (await v.post('state')).name === nn], [true, true]);
+    is('players: the old name is gone for good', [(await v.post('name', { name: vn })).status, (await new Player().post('new', { name: vn, agreed: AGREED })).status], [409, 409]);
+    r = await o.post('player', { id: vid, do: 'ban' }); is('players: banned, and signed out', [find(r, vid).banned, (await v.post('state')).status], [true, 401]);
+    is('players: no way back in by passkey', (await v.enter()).status, 403);
+    const code = made.code; r = await v.post('recover', { name: nn, code }); is('players: nor by recovery code', [r.status, /banned/.test(r.error)], [403, true]);
+    r = await o.post('player', { id: vid, do: 'unban' }); is('players: let back in, code and all', [find(r, vid).banned, (await v.post('recover', { name: nn, code })).status], [false, 200]);
+    const oid = (await o.post('state')).id; is('players: the owner cannot be banned', [(await o.post('player', { id: oid, do: 'ban' })).status, (await o.post('player', { id: 'nobody', do: 'ban' })).status, (await o.post('player', { id: vid, do: 'crown' })).status], [409, 404, 400]);
+    await v.post('delete', { name: nn });
     await o.post('name', { name: N('Olive') }); is('owner: by id, whatever the name', (await o.post('state')).owner, true);
     const x = new Player(); await x.join('owner_test'); is('owner: the name alone is not enough', (await x.post('state')).owner, false);
     await x.post('delete', { name: 'owner_test' }); await o.post('delete', { name: N('Olive') });

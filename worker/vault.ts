@@ -2,7 +2,7 @@
 // collection can only come from playing. tests/forms.rs holds these tables to the ones in src/forms.rs and src/notes.rs.
 
 /** Sixty-odd numbers that say everything: how many of each shape, note and piece of gear; Overtones; luck; how far they are */
-export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; /** skins unlocked: form * 3 + which */ skins?: number[]; /** the most shapes whose starlight could have been earned so far and not yet spent */ buys?: number; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
+export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; /** skins unlocked: form * 3 + which */ skins?: number[]; /** Overtones the owner has given, all told, so the game can say when there are more */ gifts?: number; /** the most shapes whose starlight could have been earned so far and not yet spent */ buys?: number; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
 export type Op = { n: number; t: string; [k: string]: unknown };
 
 // prettier-ignore

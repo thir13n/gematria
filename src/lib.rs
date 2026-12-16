@@ -65,7 +65,7 @@ mod entry {
                 "play" => { let s = a.songs[v as usize].clone(); a.play(s, None) }
                 "talents" => for c in a.sv.crew.iter_mut().flatten() { c.tal = [v as u8; 3] },
                 "gyro" => { a.sv.gyro = [v as u8; 3]; if let Some(r) = &mut a.run { r.gyro = a.sv.gyro } }
-                "speed" => while a.sv.set.speed != v as u32 { a.next_speed() },
+                "speed" => a.sv.set.speed = v as u32,
                 "rank" => { let id = a.song.id; a.sv.rank(id).cur = v as u32 }
                 "week" => a.play_week(),
                 "grow" => { a.sv.plant.gen = v as u32 }

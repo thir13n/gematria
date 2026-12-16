@@ -86,7 +86,8 @@ pub struct App {
     pub run_id: Option<(u32, String)>, pub board: Option<Board>, /// looking at a map from the leaderboard
     pub peeking: bool, /// the seed, age and twist of the map being played, if it grew from its song
     pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
-    sped: bool, taps: Vec<f64>, /// the next stage is the first of a new life
+    pub sped: bool, /// the owner's list of players, who is about to be banned, and how long the button has been held
+    pub players: Vec<crate::owner::Player>, pub target: Option<crate::owner::Player>, pub held: Option<f64>, /// the next stage is the first of a new life
     pub reborn: bool, density: f32, slow: f32, /// this device struggles even at its plainest, so nothing is drawn that the game can do without
     plain: bool,
     fx: Vec<Fx>, bits: Bits, /// slowed notes: how long each has been iced over, where it last stood, and its size
@@ -131,13 +132,12 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: { let s = Save::load(calm); forms::wear(s.skin); s }, song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, plain: false, fx: vec![], bits: Bits::default(), iced: HashMap::new(), floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, players: vec![], target: None, held: None, reborn: false, density: 2.0, slow: 0.0, plain: false, fx: vec![], bits: Bits::default(), iced: HashMap::new(), floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, tool: 0, bar: 0, slot: 0, skin: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
-    ui::speed(a.sv.set.speed);
-    ui::shown("bSpeed", a.sv.set.testing);
+    a.owner_button();
     ui::start_label(&a.sv);
     el::<HtmlElement>("start").remove_attribute("disabled")?;
     a.cloud_boot();
@@ -401,26 +401,6 @@ impl App {
         self.hint_at = (self.sv.hired() == 0).then(|| now() + 1.2);
     }
     pub fn sim_time(&self) -> f64 { (self.est - self.sv.set.sync / 1000.0).max(0.0) }
-    /// Five quick taps on the song's name bring out the speed button, or put it away
-    pub fn name_tap(&mut self) {
-        let n = now();
-        self.taps.retain(|t| n - t < 2.0);
-        self.taps.push(n);
-        if self.taps.len() < 5 { return }
-        self.taps.clear();
-        self.sv.set.testing = !self.sv.set.testing;
-        self.sv.set.speed = 1;
-        ui::speed(1);
-        ui::shown("bSpeed", self.sv.set.testing);
-        self.toast(if self.sv.set.testing { "Testing on: the speed button is out." } else { "Testing off: back to normal speed." });
-        self.save();
-    }
-    /// 1, 2, 4, 8 and round again
-    pub fn next_speed(&mut self) {
-        self.sv.set.speed = if self.sv.set.speed >= 8 { 1 } else { self.sv.set.speed * 2 };
-        ui::speed(self.sv.set.speed);
-        self.save();
-    }
     /// Follow the audio clock smoothly: it only ticks a few times a second on some browsers
     pub fn step(&mut self, dt: f64) {
         if !self.playing || self.paused { return }
@@ -674,6 +654,7 @@ impl App {
             if self.slow > 2.5 && self.density > 1.0 { self.density -= 0.25; self.slow = 0.0; self.resize() }
         }
         self.hold();
+        self.hold_tick(dt);
         self.step(dt);
         self.events();
         self.chores(dt);

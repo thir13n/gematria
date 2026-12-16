@@ -15,5 +15,12 @@ export function wrong(name: unknown): string | null {
   if (KEPT.includes(fold(name)) || ALSO.test(fold(name)) || [name, name.replaceAll("_", ""), name.replaceAll("_", " ")].some(rude)) return "That name is not available. Try another.";
   return null;
 }
+const FIRST = ["Quiet", "Golden", "Velvet", "Silver", "Lunar", "Solar", "Amber", "Cosmic", "Gentle", "Bright", "Hidden", "Misty"];
+const LAST = ["Chord", "Octave", "Tempo", "Fugue", "Rondo", "Cadence", "Sonata", "Treble", "Motif", "Lyric"];
+/** A name nobody picked, for someone whose own had to go */
+export function anyName() {
+  const r = crypto.getRandomValues(new Uint32Array(3));
+  return FIRST[r[0] % FIRST.length] + LAST[r[1] % LAST.length] + (100 + r[2] % 900);
+}
 /** Names that differ only in capitals or underscores count as the same one */
 export const fold = (name: string) => name.toLowerCase().replaceAll("_", "");

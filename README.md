@@ -52,7 +52,7 @@ Signed in, a collection lives on the server. Draws are rolled there, and everyth
 | `src/notes.rs` | The six notes, their grades and the bars they fit in |
 | `src/gear.rs` | Ophanim's gear and what each piece does |
 | `src/vault.rs`, `worker/vault.ts` | The collection as the server keeps it, on both sides |
-| `src/owner.rs` | The owner's page: players, and Overtones for testing. The server decides who sees it |
+| `src/owner.rs` | The owner's button: game speed, Overtones for testing, and the player list, with renaming, gifts and bans. The server decides who sees it |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
 | `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |
 | `static/` | Page, styles, fonts, music |

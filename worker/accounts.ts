@@ -2,7 +2,7 @@
 // recovery code, a hash of a linked Google id, and the game's save: no email, no password, nothing that would let a reader of it sign in.
 import { DurableObject } from "cloudflare:workers";
 import { type Key } from "./passkey";
-import { fold } from "./names";
+import { anyName, fold } from "./names";
 import { apply, draw, fresh, move, prize, taken, tick, type Op, type Vault } from "./vault";
 
 const DAY = 86_400_000;
@@ -10,8 +10,8 @@ const STAY = 180 * DAY;
 export type Person = { id: string; name: string };
 /** A save as the game sees it: `mine` if this device wrote it, `heard` the last of this device's saves to arrive */
 export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null; google: boolean; owner: boolean };
-/** What the owner sees of each player: how far they are, never how they sign in */
-export type Player = { name: string; made: number; at: number; map: number; rank: number; perfect: number; draws: number };
+/** What the owner sees of each player: how far they are and what they hold, never how they sign in */
+export type Player = { id: string; name: string; owner: boolean; banned: boolean; ot: number; stars: number; made: number; at: number; map: number; rank: number; perfect: number; draws: number };
 /** A league, and the group in it someone plays with that week */
 export type Seat = { week: number; tier: number; grp: number };
 /** How last time went */
@@ -40,6 +40,8 @@ export class Accounts extends DurableObject {
       CREATE TABLE IF NOT EXISTS leagues (person TEXT PRIMARY KEY, tier INTEGER NOT NULL, week INTEGER NOT NULL, grp INTEGER NOT NULL, last TEXT);
       CREATE TABLE IF NOT EXISTS rooms (week INTEGER, tier INTEGER, n INTEGER NOT NULL, PRIMARY KEY (week, tier)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS owner (person TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS bans (person TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS struck (fold TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS before (person TEXT PRIMARY KEY, at INTEGER NOT NULL, save TEXT);
       CREATE TABLE IF NOT EXISTS heard (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;`);
   }
@@ -64,7 +66,11 @@ export class Accounts extends DurableObject {
     this.sql.exec("DELETE FROM asks WHERE challenge = ?", challenge);
     return r && r.until > Date.now() ? { person: r.person, name: r.name } : null;
   }
-  taken(name: string, but: string | null = null) { const r = this.one<{ id: string }>("SELECT id FROM people WHERE fold = ?", fold(name)); return !!r && r.id !== but }
+  taken(name: string, but: string | null = null) {
+    if (this.one("SELECT fold FROM struck WHERE fold = ?", fold(name))) return true;
+    const r = this.one<{ id: string }>("SELECT id FROM people WHERE fold = ?", fold(name));
+    return !!r && r.id !== but;
+  }
   key(id: string) { return this.one<{ id: string; person: string; spki: string; alg: number; count: number }>("SELECT id, person, spki, alg, count FROM keys WHERE id = ?", id) ?? null }
 
   create(id: string, name: string, key: Key, code: string) {
@@ -110,6 +116,8 @@ export class Accounts extends DurableObject {
   recover(name: string, code: string, next: string) {
     const r = this.one<{ id: string }>("SELECT id FROM people WHERE fold = ? AND code = ?", fold(name), code);
     if (!r) return null;
+    // turned away at the door, with the code they have still good if they are let back in
+    if (this.banned(r.id)) return r.id;
     this.sql.exec("UPDATE people SET code = ? WHERE id = ?", next, r.id);
     this.sql.exec("DELETE FROM stays WHERE person = ?", r.id);
     return r.id;
@@ -121,7 +129,7 @@ export class Accounts extends DurableObject {
     return true;
   }
   remove(person: string) {
-    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed", "owner", "before", "vaults", "told", "leagues"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
+    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed", "owner", "before", "vaults", "told", "leagues", "bans"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
     this.sql.exec("DELETE FROM people WHERE id = ?", person);
   }
 
@@ -139,14 +147,33 @@ export class Accounts extends DurableObject {
     if (p) this.sql.exec("INSERT INTO owner VALUES (?)", p.id);
   }
   owns(person: string) { return !!this.one("SELECT person FROM owner WHERE person = ?", person) }
+  /** A new name whether they like it or not. Nobody can use the old one again. */
+  strike(person: string): string | null {
+    const p = this.one<{ fold: string }>("SELECT fold FROM people WHERE id = ?", person);
+    if (!p) return null;
+    let name = anyName();
+    while (this.taken(name)) name = anyName();
+    this.sql.exec("INSERT OR IGNORE INTO struck VALUES (?)", p.fold);
+    this.rename(person, name);
+    return name;
+  }
+  banned(person: string) { return !!this.one("SELECT person FROM bans WHERE person = ?", person) }
+  /** Signed out everywhere and kept out. Their account stays as it was, in case this is undone. */
+  ban(person: string, on: boolean) {
+    if (!on) { this.sql.exec("DELETE FROM bans WHERE person = ?", person); return }
+    this.sql.exec("INSERT OR IGNORE INTO bans VALUES (?, ?)", person, Date.now());
+    this.sql.exec("DELETE FROM stays WHERE person = ?", person);
+  }
+  exists(person: string) { return !!this.one("SELECT id FROM people WHERE id = ?", person) }
+  gift(person: string, n: number) { const v = this.vault(person); if (!v) return false; v.ot += n; v.gifts = (v.gifts ?? 0) + n; this.put(person, v); return true }
   players(most = 200): { count: number; players: Player[] } {
-    const rows = this.sql.exec<{ name: string; made: number; at: number | null; save: string | null }>("SELECT p.name, p.at AS made, s.at, s.save FROM people p LEFT JOIN saves s ON s.person = p.id ORDER BY COALESCE(s.at, p.at) DESC LIMIT ?", most).toArray();
+    const rows = this.sql.exec<{ id: string; name: string; made: number; at: number | null; save: string | null; v: string | null; ban: number | null }>("SELECT p.id, p.name, p.at AS made, s.at, s.save, v.v, b.at AS ban FROM people p LEFT JOIN saves s ON s.person = p.id LEFT JOIN vaults v ON v.person = p.id LEFT JOIN bans b ON b.person = p.id ORDER BY COALESCE(s.at, p.at) DESC LIMIT ?", most).toArray();
     const num = (v: unknown) => Number.isFinite(v) ? Number(v) : 0;
     return { count: this.one<{ n: number }>("SELECT COUNT(*) AS n FROM people")!.n, players: rows.map((r) => {
       let s: Record<string, any> = {};
       try { s = JSON.parse(r.save ?? "{}") ?? {} } catch { /* shown as new */ }
       const own = Array.isArray(s.own) ? s.own : [];
-      return { name: r.name, made: r.made, at: r.at ?? 0, map: num(s.maps) + 1, rank: Math.max(0, ...Object.values(s.ranks ?? {}).map((k: any) => num(k?.best))), perfect: own.slice(43).filter((n: unknown) => num(n) > 0).length, draws: num(s.luck?.pulls) };
+      return { id: r.id, name: r.name, owner: this.owns(r.id), banned: r.ban !== null, ot: r.v ? num(JSON.parse(r.v).ot) : num(s.ot), stars: Math.floor(num(s.gold)), made: r.made, at: r.at ?? 0, map: num(s.maps) + 1, rank: Math.max(0, ...Object.values(s.ranks ?? {}).map((k: any) => num(k?.best))), perfect: own.slice(43).filter((n: unknown) => num(n) > 0).length, draws: num(s.luck?.pulls) };
     }) };
   }
   // ---- collections ----
@@ -177,7 +204,7 @@ export class Accounts extends DurableObject {
   }
   grant(person: string, n: number) { const v = this.vault(person); if (v) { v.ot += n; this.put(person, v) } return v }
   /** Start over, but for skins, which were never progress */
-  restart(person: string) { const skins = this.vault(person)?.skins; this.put(person, { ...fresh(Date.now()), ...(skins ? { skins } : {}) }) }
+  restart(person: string) { const { skins, gifts } = this.vault(person) ?? {}; this.put(person, { ...fresh(Date.now()), ...(skins ? { skins } : {}), ...(gifts ? { gifts } : {}) }) }
 
   // ---- leagues ----
   league(person: string) {

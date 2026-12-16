@@ -10,7 +10,7 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Skins, Sell(u8), Note(u8), Reveal, Owner }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Skins, Sell(u8), Note(u8), Reveal, Owner, Players, Ban }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
     pub item: Option<Item>, /// shown in this skin, whatever it wears
     pub skin: Option<u8>, pub lvl: u32, pub tal: [u8; 3] }
@@ -27,7 +27,6 @@ pub fn start_label(s: &Save) { text("start", if s.hired() > 0 { "Resume the tone
 pub fn zoomed(on: bool) { let b: Element = el("bZoom"); if b.class_list().contains("in") != on { let _ = b.class_list().toggle_with_force("in", on); let _ = b.set_attribute("aria-label", if on { "Show the whole map" } else { "Zoom in" }); } }
 pub fn shown(id: &str, on: bool) { let b: HtmlElement = el(id); if b.hidden() == on { b.set_hidden(!on) } }
 pub fn dot(id: &str, on: bool) { let b: Element = el(id); if b.class_list().contains("dot") != on { let _ = b.class_list().toggle_with_force("dot", on); } }
-pub fn speed(v: u32) { text("spd", &format!("{v}×")); let b: Element = el("bSpeed"); let _ = b.set_attribute("aria-label", &format!("Game speed {v} times. Tap to change")); let _ = b.class_list().toggle_with_force("fast", v > 1); }
 pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
 pub fn chorus(fill: f64, full: bool, on: bool) {
     let e: HtmlElement = el("cho");
@@ -261,7 +260,7 @@ impl App {
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
         // the Studio, opened from the results, does the same
         if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Skins | Sheet::Sell(_) | Sheet::Note(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
-        if was == Sheet::Owner { if self.ended { return self.home_song() } if self.paused { self.resume() } }
+        if matches!(was, Sheet::Owner | Sheet::Players | Sheet::Ban) { if self.ended { return self.home_song() } if self.paused { self.resume() } }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
         if matches!(was, Sheet::Pause | Sheet::Rebirth | Sheet::Week | Sheet::Poster | Sheet::Account) && self.paused { self.resume() }
@@ -503,7 +502,7 @@ impl App {
         let grew = p.gen > gen;
         let line = if grew { let (a, b) = (crate::organic::stage(gen, crate::organic::Bonus::None), crate::organic::stage(gen + 1, crate::organic::Bonus::None)); let mut v = vec![]; if b.lanes > a.lanes { v.push("another ring of staff") } if b.gates > a.gates { v.push("a new gate") } if b.circles > a.circles { v.push("more circles") } if b.gifts > a.gifts { v.push("another gift") } format!("You held the tone, and your map grew: {}.", v.join(", ")) } else if win { "You held the tone on a fully grown map.".into() } else { "The tone was lost. Your map waits as it is.".to_string() };
         let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div>{}<div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="week">League</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
-            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, match sent { Some(true) => r#"<p id="place" class="place" role="status">Finding your place…</p>"#, Some(false) => r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="account">Enter this in the league<small>Takes a username and a tap</small></button></div>"#, None => "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
+            if win { "In perfect tune" } else { "So close" }, if self.sped && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, match sent { Some(true) => r#"<p id="place" class="place" role="status">Finding your place…</p>"#, Some(false) => r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="account">Enter this in the league<small>Takes a username and a tap</small></button></div>"#, None => "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
         self.show(Sheet::Results, &html);
         self.next = None;
         self.countdown = None;
@@ -682,7 +681,13 @@ impl App {
             "compose" => { self.sv.compose(); self.rewritten("Your strongest notes are written down.") }
             "hear" => self.hear(),
             "owner" => self.owner_sheet(),
-            "grant" => self.grant(num("data-n") as u32),
+            "speed" => { self.set_speed(num("data-n") as u32); self.owner_sheet() }
+            "players" => self.players_sheet(),
+            "p-name" => if sure("Sure?") { self.player_action("p-name", num("data-i")) },
+            "p-unban" => if sure("Sure?") { self.player_action("p-unban", num("data-i")) },
+            "p-gift" => self.player_action("p-gift", num("data-i")),
+            "p-ban" => self.player_action("p-ban", num("data-i")),
+            "grant" => self.grant(),
             "auto" => { let v = !self.sv.set.auto; self.sv.set.auto = v; self.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); self.save(); if let Some(Sheet::Slot(i)) = self.sheet { self.slot_sheet(i) } }
             "poster" => self.week_poster(num("data-i")),
             "peek" => self.peek(num("data-i")),
@@ -774,6 +779,7 @@ impl App {
     fn key(&mut self, e: &KeyboardEvent) {
         let k = e.key();
         if k == "Escape" && self.sheet.is_some_and(|s| s != Sheet::Results) { return self.close() }
+        if k == "Enter" && self.sheet == Some(Sheet::Owner) && doc().active_element().is_some_and(|a| a.id() == "gnum") { e.prevent_default(); return self.grant() }
         if k == "Enter" && self.sheet == Some(Sheet::Account) && self.submit() { return e.prevent_default() }
         if self.title && self.sheet.is_none() { return }
         if k == "Escape" { self.moving = None; self.drag = None }
@@ -795,7 +801,7 @@ impl App {
             " " if active.as_ref().map_or(true, |a| a.tag_name() == "BODY") => { e.prevent_default(); let h = self.lay.heart; self.beat_tap(Some((h.0 as f32, h.1 as f32 - 190.0))) }
             "c" | "C" => self.chorus_button(),
             "p" | "P" => self.pause_sheet(),
-            "s" | "S" if self.sv.set.testing => self.next_speed(),
+            "s" | "S" if self.cloud.owner() => { let s = self.sv.set.speed; self.set_speed(if s >= 8 { 1 } else { s * 2 }) }
             "z" | "Z" => self.toggle_zoom(),
             "+" | "=" | "-" | "_" => { let (x, y) = (self.gfx.w / 2.0, self.cam.top + self.cam.room / 2.0); self.zoom_at(if k == "+" || k == "=" { 1.25 } else { 0.8 }, x, y) }
             "ArrowLeft" => self.slew(70.0, 0.0),
@@ -849,8 +855,7 @@ pub fn bind() {
     let click = |id: &str, f: fn(&mut App)| on::<Event>(&el(id), "click", move |_| { app(f); });
     click("start", |a| a.enter("start"));
     click("bSet", |a| a.setlist());
-    click("bSpeed", |a| a.next_speed());
-    click("sn", |a| a.name_tap());
+    click("bOwn", |a| a.owner_sheet());
     click("bZoom", |a| a.toggle_zoom());
     click("bReb", |a| a.rebirth_sheet());
     click("week", |a| a.enter("week"));
@@ -865,6 +870,13 @@ pub fn bind() {
         let Some(b) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("[data-a]").ok().flatten()) else { return };
         if !b.has_attribute("disabled") { app(|a| a.action(b.unchecked_ref())); }
     });
+    // the one button that has to be held: by finger, mouse, or the Enter or Space key. Anything that breaks the hold starts it over.
+    fn holds(e: &Event) -> Option<Element> { e.target()?.dyn_into::<Element>().ok()?.closest("#hold").ok()? }
+    on::<PointerEvent>(&el("sheet"), "pointerdown", |e| if let Some(b) = holds(&e) { let _ = b.set_pointer_capture(e.pointer_id()); app(|a| a.hold_start()); });
+    for name in ["pointerup", "pointercancel", "lostpointercapture", "focusout", "keyup"] { on::<Event>(&el("sheet"), name, |_| { app(|a| a.hold_stop()); }) }
+    on::<KeyboardEvent>(&el("sheet"), "keydown", |e| if matches!(e.key().as_str(), "Enter" | " ") && holds(&e).is_some() { e.prevent_default(); if !e.repeat() { app(|a| a.hold_start()); } });
+    on::<Event>(&el("sheet"), "contextmenu", |e| if holds(&e).is_some() { e.prevent_default() });
+    on::<Event>(&win, "blur", |_| { app(|a| a.hold_stop()); });
     on::<Event>(&el("sheet"), "input", |e| { if let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) { app(|a| a.setting(&i)); } });
     on::<Event>(&el("sheet"), "change", |e| {
         let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()).filter(|i| i.id() == "own") else { return };

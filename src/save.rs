@@ -17,9 +17,8 @@ pub struct Rank { pub cur: u32, pub best: u32 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings { pub auto: bool, /// Auto leaves the price of a shape unspent
-    pub keep: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool, /// shows the speed button, which is only for trying things out
-    pub testing: bool }
-impl Default for Settings { fn default() -> Self { Self { auto: false, keep: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true, testing: false } } }
+    pub keep: bool, pub chorus: bool, pub music: f64, pub sfx: f64, pub shake: f64, pub sync: f64, pub calm: bool, pub speed: u32, pub next: bool, pub tune: bool }
+impl Default for Settings { fn default() -> Self { Self { auto: false, keep: false, chorus: true, music: 80.0, sfx: 45.0, shake: 60.0, sync: 0.0, calm: false, speed: 1, next: true, tune: true } } }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
@@ -33,13 +32,14 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck, /// Ophanim's gear, the part of the music its clef reads, and the Foundry's dice
     pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck, /// the last week whose league result has been announced
     pub told: u32, /// skins unlocked, form * 3 + which, and the one each form wears, 0 for none
-    pub skins: Vec<u8>, pub skin: [u8; 9] }
+    pub skins: Vec<u8>, pub skin: [u8; 9], /// Overtones given by the owner that the player has been told of
+    pub gifts: u32 }
 /// What one of these sells for
 pub fn price(tool: u8, id: u8) -> f64 { if tool == 0 { forms::worth(id) * forms::SELL } else { notes::worth(id % 8) * forms::SELL_OT as f64 } }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
 impl Bag { pub fn maps(&self) -> u32 { self.maps } }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default(), told: 0, skins: vec![], skin: [0; 9] } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default(), told: 0, skins: vec![], skin: [0; 9], gifts: 0 } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -74,7 +74,8 @@ impl Save {
         s.un = s.un.min(8);
         // songs added since this save: whoever has cleared the old last stage goes straight on
         if s.un == 5 && s.ranks.get("techno").is_some_and(|r| r.best > 0) { s.un = 6 }
-        if !s.set.testing || ![1, 2, 4, 8].contains(&s.set.speed) { s.set.speed = 1 }
+        // only the owner can change it, and only until the page is closed
+        s.set.speed = 1;
         s.heart = s.heart.max(1);
         s.gyro = s.gyro.map(|g| g.min(3));
         if s.own.len() != ITEMS || s.own.iter().all(|n| *n == 0) { s.start_over() }

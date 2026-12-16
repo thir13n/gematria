@@ -73,6 +73,7 @@ export default {
 
     /** Sign someone in, and send back everything the game needs to pick up where they left off */
     const enter = async (person: string, more: Record<string, unknown> = {}) => {
+      if (await all.banned(person)) return no("This account has been banned. If you think that is a mistake, write to hello@monstrdev.com.", 403);
       const t = random(32);
       await all.stay(await digest("stay:" + t), person);
       await all.claim(env.OWNER ?? "", Number(env.OWNER_BEFORE ?? 0));
@@ -151,14 +152,29 @@ export default {
         return say({ ok: true }, 200, stayFor("", 0));
       }
       // ---- for someone signed in ----
-      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": case "/api/owner": case "/api/grant": case "/api/vault": case "/api/draw": {
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": case "/api/owner": case "/api/grant": case "/api/player": case "/api/vault": case "/api/draw": {
         if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
         switch (path) {
           // the owner's page: who plays, and Overtones for testing with
-          case "/api/owner": case "/api/grant": {
+          case "/api/owner": case "/api/grant": case "/api/player": {
             if (!await all.owns(me.id)) return no("This page is for the owner.", 403);
             if (path === "/api/owner") return say(await all.players());
-            if (!int(m.n, 1, 100_000)) return no("bad amount");
+            if (path === "/api/player") {
+              const id = m.id;
+              if (typeof id !== "string" || !await all.exists(id)) return no("That account is gone.", 404);
+              const l = await all.league(id);
+              const there = l.week ? room(l.week, l.tier, l.grp) : null;
+              if (m.do === "gift") { if (!await all.gift(id, 500)) return no("They have not played since making their account, so there is nowhere to put it yet.", 409) }
+              else if (m.do === "rename") { const name = await all.strike(id); if (name) await there?.rename(id, name) }
+              else if (m.do === "unban") await all.ban(id, false);
+              else if (m.do === "ban") {
+                if (await all.owns(id)) return no("That is your own account.", 409);
+                await all.ban(id, true);
+                await there?.remove(id);
+              } else return no("bad request");
+              return say(await all.players());
+            }
+            if (!int(m.n, 1, 1_000_000)) return no("Pick an amount from 1 to 1,000,000.");
             return say({ vault: await all.grant(me.id, m.n) });
           }
           // what a device has done since last time goes in, and the collection as it truly stands comes back
