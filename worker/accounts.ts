@@ -3,6 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type Key } from "./passkey";
 import { fold } from "./names";
+import { apply, draw, fresh, move, prize, taken, tick, type Op, type Vault } from "./vault";
 
 const DAY = 86_400_000;
 const STAY = 180 * DAY;
@@ -11,6 +12,11 @@ export type Person = { id: string; name: string };
 export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null; google: boolean; owner: boolean };
 /** What the owner sees of each player: how far they are, never how they sign in */
 export type Player = { name: string; made: number; at: number; map: number; rank: number; perfect: number; draws: number };
+/** A league, and the group in it someone plays with that week */
+export type Seat = { week: number; tier: number; grp: number };
+/** How last time went */
+export type Prize = { week: number; tier: number; place: number; of: number; prize: number; now: number };
+const GROUP = 100;
 /** Saves from before shapes were collected have no list of them */
 const collects = (save: string | null) => save !== null && save.includes('"own":[');
 
@@ -29,6 +35,10 @@ export class Accounts extends DurableObject {
       CREATE TABLE IF NOT EXISTS saves (person TEXT PRIMARY KEY, rev INTEGER NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL, save TEXT);
       CREATE TABLE IF NOT EXISTS agreed (person TEXT, version TEXT, at INTEGER NOT NULL, PRIMARY KEY (person, version)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS links (google TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS vaults (person TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS told (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS leagues (person TEXT PRIMARY KEY, tier INTEGER NOT NULL, week INTEGER NOT NULL, grp INTEGER NOT NULL, last TEXT);
+      CREATE TABLE IF NOT EXISTS rooms (week INTEGER, tier INTEGER, n INTEGER NOT NULL, PRIMARY KEY (week, tier)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS owner (person TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS before (person TEXT PRIMARY KEY, at INTEGER NOT NULL, save TEXT);
       CREATE TABLE IF NOT EXISTS heard (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;`);
@@ -111,7 +121,7 @@ export class Accounts extends DurableObject {
     return true;
   }
   remove(person: string) {
-    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed", "owner", "before"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
+    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed", "owner", "before", "vaults", "told", "leagues"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
     this.sql.exec("DELETE FROM people WHERE id = ?", person);
   }
 
@@ -138,6 +148,60 @@ export class Accounts extends DurableObject {
       const own = Array.isArray(s.own) ? s.own : [];
       return { name: r.name, made: r.made, at: r.at ?? 0, map: num(s.maps) + 1, rank: Math.max(0, ...Object.values(s.ranks ?? {}).map((k: any) => num(k?.best))), perfect: own.slice(43).filter((n: unknown) => num(n) > 0).length, draws: num(s.luck?.pulls) };
     }) };
+  }
+  // ---- collections ----
+  vault(person: string): Vault | null { const r = this.one<{ v: string }>("SELECT v FROM vaults WHERE person = ?", person); return r ? JSON.parse(r.v) : null }
+  put(person: string, v: Vault) { this.sql.exec("INSERT INTO vaults VALUES (?, ?) ON CONFLICT (person) DO UPDATE SET v = excluded.v", person, JSON.stringify(v)) }
+  /** Everything a device has done since it last got through, in order, each once. The first time, what it brings along is taken in. */
+  sync(person: string, device: string, ops: Op[], bring: unknown) {
+    const now = Date.now();
+    let v = this.vault(person);
+    if (!v) {
+      // someone who played before collections were kept here may have more in their cloud save than on this device
+      const s = this.one<{ save: string | null }>("SELECT save FROM saves WHERE person = ?", person)?.save;
+      v = taken(bring ?? (s && collects(s) ? JSON.parse(s) : null), now, this.owns(person));
+      ops = [];
+    }
+    tick(v, now);
+    let last = this.one<{ n: number }>("SELECT n FROM told WHERE person = ? AND device = ?", person, device)?.n ?? 0, refused = 0;
+    for (const m of ops) { if (!Number.isSafeInteger(m?.n) || m.n <= last) continue; last = m.n; if (!apply(v, m)) refused++ }
+    this.sql.exec("INSERT INTO told VALUES (?, ?, ?) ON CONFLICT (person, device) DO UPDATE SET n = excluded.n", person, device, last);
+    this.put(person, v);
+    return { vault: v, told: last, refused };
+  }
+  draw(person: string, tool: number, n: number) {
+    const v = this.vault(person);
+    const got = v && draw(v, tool, n);
+    if (got) this.put(person, v);
+    return v ? { vault: v, got: got ?? [] } : null;
+  }
+  grant(person: string, n: number) { const v = this.vault(person); if (v) { v.ot += n; this.put(person, v) } return v }
+  restart(person: string) { this.put(person, fresh(Date.now())) }
+
+  // ---- leagues ----
+  league(person: string) {
+    const r = this.one<{ tier: number; week: number; grp: number; last: string | null }>("SELECT tier, week, grp, last FROM leagues WHERE person = ?", person);
+    return r ? { tier: r.tier, week: r.week, grp: r.grp, last: r.last ? JSON.parse(r.last) as Prize : null } : { tier: 0, week: 0, grp: 0, last: null };
+  }
+  /** The group being filled in a league this week */
+  filling(week: number, tier: number) { return Math.floor((this.one<{ n: number }>("SELECT n FROM rooms WHERE week = ? AND tier = ?", week, tier)?.n ?? 0) / GROUP) }
+  /** Their place this week, found for them the first time they finish a run. An owner takes up no room. */
+  seat(person: string, week: number): Seat {
+    const l = this.league(person);
+    if (l.week === week) return { week, tier: l.tier, grp: l.grp };
+    const grp = this.filling(week, l.tier);
+    if (!this.owns(person)) this.sql.exec("INSERT INTO rooms VALUES (?, ?, 1) ON CONFLICT (week, tier) DO UPDATE SET n = n + 1", week, l.tier);
+    this.sql.exec("INSERT INTO leagues VALUES (?, ?, ?, ?, NULL) ON CONFLICT (person) DO UPDATE SET week = excluded.week, grp = excluded.grp", person, l.tier, week, grp);
+    return { week, tier: l.tier, grp };
+  }
+  /** A week of theirs is over: pay for it and move them. Once only. */
+  award(person: string, week: number, s: { place: number; of: number } | null) {
+    const l = this.league(person);
+    if (l.week !== week || week === 0) return;
+    const up = s ? move(l.tier, s.place, s.of) : 0;
+    const last: Prize | null = s && { week, tier: l.tier, place: s.place, of: s.of, prize: prize(l.tier, s.place), now: l.tier + up };
+    this.sql.exec("UPDATE leagues SET tier = ?, week = 0, last = ? WHERE person = ?", l.tier + up, last && JSON.stringify(last), person);
+    if (last) this.grant(person, last.prize);
   }
   /** Keep a save, unless another device has saved since the one this grew from. Returns the new revision, or 0. */
   keep(person: string, device: string, n: number, base: number, save: string | null) {

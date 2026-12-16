@@ -100,17 +100,19 @@ fn rebirth_lets_go_of_circles_and_keeps_the_collection() {
 struct Stage { map: Rc<BeatMap>, base: f64, pay: f64, fig: usize }
 #[test]
 fn a_new_player_loses_first_then_slowly_gains() {
-    for seed in [3, 5, 77] {
-        let l = play(seed, 75, false);
+    let mut firsts = vec![];
+    for seed in [1, 2, 3, 5, 77] {
+        let l = play(seed, 110, false);
         assert!(!l.won[0], "the very first song should be too much");
-        let wins = l.won.iter().filter(|w| **w).count();
-        assert!((25..=50).contains(&wins), "{wins} of 75 won");
-        let first = l.perfect.first().copied().unwrap_or(999);
-        assert!((24..=75).contains(&first), "first perfect form after {first} songs");
-        assert!(l.reborn.first().is_some_and(|n| (18..=60).contains(n)), "{:?}", l.reborn);
+        let wins = l.won[..75].iter().filter(|w| **w).count();
+        assert!((25..=52).contains(&wins), "{wins} of 75 won");
+        firsts.push(l.perfect.first().copied().unwrap_or(999));
+        assert!(l.reborn.first().is_some_and(|n| (18..=75).contains(n)), "{:?}", l.reborn);
         // never stuck: a win at least every dozen songs
         assert!(!l.won.windows(12).any(|w| w.iter().all(|w| !w)));
     }
+    firsts.sort();
+    assert!(firsts[0] >= 20 && (30..=85).contains(&firsts[2]), "first perfect forms after {firsts:?} songs");
 }
 #[test]
 #[ignore = "plays a whole campaign and prints how it goes: SONGS=200 cargo test campaign -- --ignored --nocapture"]
@@ -121,6 +123,26 @@ fn campaign() {
 }
 #[derive(Default)]
 struct Log { won: Vec<bool>, perfect: Vec<usize>, reborn: Vec<usize> }
+/// Combine towards the nearest perfect forms, and plain merges once there are far more shapes than circles
+fn gather(s: &mut Save, open: usize) {
+    s.merge_all();
+    s.compose();
+    s.forge_all();
+    // combine: everything for the form in sight, then plain merges once there are more shapes than circles
+    loop {
+        // the nearest three forms, new ones before seconds
+        let mut goals: Vec<Item> = (GOLD..ITEMS as u8).collect();
+        let near = |i: &Item| progress(&s.own, *i) - s.own[*i as usize] as f64;
+        goals.sort_by(|a, b| near(b).total_cmp(&near(a)));
+        fn want(s: &Save, i: Item) -> Option<Item> {
+            if can(&s.own, i) { return Some(i) }
+            let r = recipe(i)?;
+            r.parts.iter().filter(|(p, n)| s.own[*p as usize] < *n).find_map(|(p, _)| want(s, *p)).or_else(|| if r.any.is_some_and(|a| a.0 == 1) { (0..5).map(|k| k * GRADES + 1).find(|k| can(&s.own, *k)) } else { None })
+        }
+        let i = goals.iter().find(|g| s.plan(**g).is_some()).copied().or_else(|| goals.iter().take(3).find_map(|g| want(s, *g))).or_else(|| (0..MID).filter(|i| grade(*i) == 1 && can(&s.own, *i) && s.own.iter().sum::<u32>() as usize > open + 30).next());
+        match i { Some(i) => { for h in s.plan(i).unwrap() { assert!(s.split(h)) } assert!(s.combine(i)) }, None => break }
+    }
+}
 /// Plays like a patient person: draws, combines towards the nearest perfect form, opens circles, levels, and plays on.
 fn play(seed: u32, songs: usize, show: bool) -> Log {
     let maps_: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
@@ -135,20 +157,8 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
         // a fifth of the draws go to the Quill, and a fifth to the Foundry
         while s.ot >= DRAW { match (s.luck.pulls + s.quill.pulls + s.foundry.pulls) % 5 { 2 => { s.quill(1); } 4 => { s.cast(1); s.forge_all(); if std::env::var("BARE").is_ok() { s.gear = vec![0; 64] } } _ => { s.draw(1); } } }
         if std::env::var("DEAF").is_ok() { s.notes = vec![0; 48]; s.bars = Default::default(); } else { s.merge_all(); s.compose(); }
-        // combine: everything for the form in sight, then plain merges once there are more shapes than circles
-        loop {
-            // the nearest three forms, new ones before seconds
-            let mut goals: Vec<Item> = (GOLD..ITEMS as u8).collect();
-            let near = |i: &Item| progress(&s.own, *i) - s.own[*i as usize] as f64;
-            goals.sort_by(|a, b| near(b).total_cmp(&near(a)));
-            fn want(s: &Save, i: Item) -> Option<Item> {
-                if can(&s.own, i) { return Some(i) }
-                let r = recipe(i)?;
-                r.parts.iter().filter(|(p, n)| s.own[*p as usize] < *n).find_map(|(p, _)| want(s, *p)).or_else(|| if r.any.is_some_and(|a| a.0 == 1) { (0..5).map(|k| k * GRADES + 1).find(|k| can(&s.own, *k)) } else { None })
-            }
-            let i = goals.iter().take(3).find_map(|g| want(&s, *g)).or_else(|| (0..MID).filter(|i| grade(*i) == 1 && can(&s.own, *i) && s.own.iter().sum::<u32>() as usize > s.hired() + 30).next());
-            match i { Some(i) => assert!(s.combine(i)), None => break }
-        }
+        let open = s.hired();
+        gather(&mut s, open);
         let g = &st[at];
         let first = s.first_rank();
         let rank = s.rank(row[at].0).cur.max(first);
@@ -293,4 +303,124 @@ fn every_piece_of_gear_does_its_work() {
     assert!(hold.1[gear::FERMATA] >= 2 && hold.2 >= bare.2);
     let (all, loud, clef) = (go(&[], 30.0, 900), go(&["Golden Crescendo"], 30.0, 900), go(&["Golden Clef"], 30.0, 900));
     assert!(loud.3 > all.3 && clef.4 > all.4);
+}
+
+/// A collection after this many draws, spent evenly and combined with care
+fn after(draws: u32, seed: u32) -> Save {
+    let mut s = new();
+    (s.luck.dice, s.quill.dice, s.foundry.dice) = (seed, seed ^ 99, seed ^ 777);
+    s.maps = (draws as f64 / 120.0) as u32;
+    for i in 0..draws { s.ot = 10; match i % 5 { 2 => { s.quill(1); } 4 => { s.cast(1); } _ => { s.draw(1); } } if i % 10 == 9 || i + 1 == draws { gather(&mut s, 24) } }
+    s.ot = 0;
+    s
+}
+fn challenge(s: &Save, song: &str, gen: u32, tough: f64, climb: f64, secs: &mut f64) -> f64 {
+    use gematria::{organic, weekly};
+    let m: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/weekly.json")).unwrap();
+    let m = &m[song];
+    let mut s = s.clone();
+    let r = weekly::rules(gen, weekly::Twist::Plain);
+    let (music, worn, clef) = (s.music(), s.worn(), s.clef);
+    s.swap(&mut Save::fresh_bag(r.2));
+    let lay = organic::grow(m, 12345, gen, organic::Bonus::None);
+    let mut run = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: r.0 * tough, pay: r.1, mult: 1.0, heart: 1, gyro: [0; 3], collect: true });
+    (run.music, run.worn, run.clef, run.climb, run.steady) = (music, worn, clef, climb, 0.0);
+    let (mut t, mut got) = (0.0, 0.0);
+    while t < m.dur {
+        while s.hired() < lay.slots.len() && s.gold >= hire_cost(s.hired()) && s.own.iter().sum::<u32>() as usize > s.hired() && hire_cost(s.hired()) < 3.0 * lvl_cost(s.lv.iter().max().copied().unwrap().max(1)) + 20.0 { let k = (0..SLOTS).find(|i| s.lv[*i] == 0).unwrap(); s.open(k); s.fill(); }
+        auto_buy(&mut s.gold, &mut s.crew);
+        for (l, c) in s.lv.iter_mut().zip(&s.crew) { if let Some(c) = c { *l = c.lvl } }
+        t += 2.0;
+        run.advance(&s.crew, t.min(m.dur));
+        s.gold += run.earned - got;
+        got = run.earned;
+        if !run.broken { *secs = t }
+    }
+    (run.score * weekly::worth(gen)).round() + if run.broken { 0.0 } else { weekly::balance_bonus(gen, run.hp / run.max_hp) }
+}
+#[test]
+#[ignore = "prints challenge scores by collection: cargo test challenges -- --ignored --nocapture"]
+fn challenges() {
+    let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let climb = env("CLIMB", 1.38);
+    let packs: Vec<(u32, Vec<Save>)> = [6, 25, 60, 120, 250, 500, 1000, 2000].iter().map(|d| (*d, (1..4).map(|s| after(*d, s)).collect())).collect();
+    for tough in [0.1, 0.2, 0.4, 0.8, 1.6, 3.0, 6.0, 12.0] {
+        print!("tough {tough:5}");
+        for (d, p) in &packs { let mut sec = 0.0; let mut tot = 0.0; let mut secs = 0.0; for s in p { tot += challenge(s, "glisten", env("GEN", 0.0) as u32, tough, climb, &mut sec) / 3.0; secs += sec / 3.0 } print!(" | {d}: {tot:6.0} {secs:3.0}s"); }
+        println!();
+    }
+}
+
+#[test]
+fn the_server_keeps_the_same_rules() {
+    use gematria::weekly;
+    let ts = include_str!("../worker/vault.ts");
+    let get = |name: &str| { let t = ts.split(&format!("const {name}")).nth(1).unwrap_or_else(|| panic!("no {name}")); let t = &t[t.find("= ").unwrap() + 2..]; serde_json::from_str::<serde_json::Value>(t.split(';').next().unwrap()).unwrap_or_else(|e| panic!("{name}: {e}")) };
+    let list = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>();
+    let made: Vec<Vec<(u8, u32)>> = serde_json::from_value(get("FORMS")).unwrap();
+    for i in MID..ITEMS as u8 { assert_eq!(recipe(i).unwrap().parts, made[(i - MID) as usize], "{}", name(i)) }
+    assert_eq!(list(&get("SHAPE_WORTH")), (0..6).map(worth).collect::<Vec<_>>());
+    assert_eq!(list(&get("CLIMB_WORTH")), (0..8).map(notes::worth).collect::<Vec<_>>());
+    let kinds: Vec<Vec<u32>> = serde_json::from_value(get("KINDS")).unwrap();
+    assert_eq!(kinds, [KINDS.to_vec(), notes::ODDS.to_vec(), gear::ODDS.to_vec()]);
+    for k in &kinds { assert_eq!(k.iter().sum::<u32>(), 100) }
+    assert_eq!(list(&get("ODDS")), ODDS.map(|o| o as f64));
+    for (n, v) in [("PRICE", DRAW), ("WELCOME", WELCOME), ("BLUE_BY", BLUE_BY), ("PURPLE_BY", PURPLE_BY), ("SONG ", SONG_OT), ("RANK ", RANK_OT), ("TRIAL ", TRIAL_OT), ("REBIRTH ", REBIRTH_OT)] { let t = ts.split(&format!("{} = ", n.trim())).nth(1).unwrap(); assert_eq!(t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap(), v, "{n}") }
+    assert_eq!(list(&get("TOUGH")), weekly::LEAGUES.map(|l| l.2));
+    let prizes: Vec<[u32; 5]> = serde_json::from_value(get("PRIZES")).unwrap();
+    assert_eq!(prizes, weekly::PRIZES.map(|p| p.1));
+    // a golden Coda sits where the server looks for it, and the first note and shape where it puts them
+    assert_eq!((piece("Golden Coda"), notes::FIRST, FIRST), (39, 16, 0));
+    let songs: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
+    for (id, m) in &songs { assert!(m.dur > 100.0 && ts.contains(&format!("\"{id}\"")), "{id}") }
+}
+/// Everything owned, counted in grey pieces, as the server counts it
+fn wealth(s: &Save) -> f64 { (0..ITEMS).map(|i| s.own[i] as f64 * worth(i as u8)).sum::<f64>() + (0..48).map(|i| s.notes[i] as f64 * notes::worth(i as u8)).sum::<f64>() + (0..64).map(|i| s.gear[i] as f64 * notes::worth(i as u8 % 8)).sum::<f64>() }
+#[test]
+fn no_honest_score_is_turned_away() {
+    use gematria::weekly;
+    for draws in [0, 10, 40, 120, 300, 800] { for seed in [1, 2] {
+        let s = if draws == 0 { new() } else { after(draws, seed) };
+        assert!(wealth(&s) <= draws as f64 * 2.6 + 120.0, "{draws} draws came to {}", wealth(&s));
+        for (t, l) in weekly::LEAGUES.iter().enumerate() { for gen in [0, 3] { for song in ["glisten", "lastboss"] {
+            let score = challenge(&s, song, gen, l.2, weekly::climb(gen), &mut 0.0);
+            let cap = (3700.0 + 60.0 * wealth(&s) / l.2) * weekly::worth(gen);
+            // the bot never taps, and taps have their own allowance
+            assert!(score < cap - 2500.0 * weekly::worth(gen) || score < cap * 0.7, "{draws} draws, league {t}, growth {gen}, {song}: {score} of {cap}");
+        } } }
+    } }
+}
+#[test]
+fn every_league_is_a_contest() {
+    use gematria::weekly;
+    // a bigger collection does better, in the league it would be in
+    for (l, (few, many)) in [(0, (12, 40)), (1, (30, 100)), (2, (60, 200)), (3, (120, 400)), (4, (250, 900))] {
+        let mean = |d: u32| (1..5).map(|s| challenge(&after(d, s), "glisten", 0, weekly::LEAGUES[l].2, weekly::climb(0), &mut 0.0)).sum::<f64>() / 4.0;
+        let (a, b) = (mean(few), mean(many));
+        assert!(a > 100.0 && b > a * 1.4, "{}: {a:.0} and {b:.0}", weekly::LEAGUES[l].0);
+    }
+}
+
+#[test]
+fn shapes_break_down_without_losing_anything() {
+    for i in 0..ITEMS as u8 { match split(i) { Some(p) => assert_eq!(p.iter().map(|(p, n)| worth(*p) * *n as f64).sum::<f64>(), worth(i), "{}", title(i)), None => assert!(simple(i) && grade(i) == 0) } }
+    // a purple Line is more than enough for a Lattice of six green ones
+    let mut s = new();
+    give(&mut s, &[("Purple Line", 1)]);
+    (s.lv[0], s.gold) = (7, 0.0);
+    s.place(0, item("Purple Line"));
+    assert!((progress(&s.own, item("Lattice")) - 1.0).abs() < 1e-9 && !can(&s.own, item("Lattice")));
+    let before = wealth(&s);
+    for h in s.plan(item("Lattice")).unwrap() { assert!(s.split(h)) }
+    assert!(s.combine(item("Lattice")));
+    assert_eq!(wealth(&s), before);
+    assert_eq!((s.own[item("Lattice") as usize], s.own[item("Purple Line") as usize]), (1, 0));
+    assert_eq!(s.crew[0].map(|c| c.lvl), Some(7));
+    // but not one the form needs as it is, and not for another step up the ladder
+    let mut s = new();
+    give(&mut s, &[("Purple Circle", 2), ("Purple Triangle", 1)]);
+    assert!(s.plan(item("Vesica Piscis")).is_some());
+    let mut s = new();
+    give(&mut s, &[("Blue Circle", 1)]);
+    assert!(s.plan(item("Green Circle")).is_none() && s.plan(item("Lens")).is_some() && s.plan(item("Ring")).is_none());
 }

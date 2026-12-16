@@ -114,12 +114,40 @@ pub fn spend(own: &[u32], busy: &[u32], i: Item) -> Option<Vec<(Item, u32)>> {
     Some(out)
 }
 pub fn can(own: &[u32], i: Item) -> bool { spend(own, &[0; ITEMS], i).is_some() }
+/// What a shape breaks back down into: everything that went into it, with spares of its own kind for the ones of any kind
+pub fn split(i: Item) -> Option<Vec<(Item, u32)>> {
+    let r = recipe(i)?;
+    let mut out = r.parts;
+    if let Some((g, n)) = r.any { out.push((i / GRADES * GRADES + g, n)) }
+    Some(out)
+}
+/// Which better simple shapes to break down first, so that this form can be made. Empty if nothing needs it.
+pub fn plan(own: &[u32], busy: &[u32], i: Item) -> Option<Vec<Item>> {
+    if spend(own, busy, i).is_some() { return Some(vec![]) }
+    if simple(i) { return None }
+    let need = recipe(i)?.parts;
+    let kept = |p: Item| need.iter().find(|n| n.0 == p).map_or(0, |n| n.1);
+    let (mut own, mut out) = (own.to_vec(), vec![]);
+    while let Some((p, _)) = need.iter().find(|(p, n)| own[*p as usize] < *n) {
+        if !simple(*p) || out.len() > 40 { return None }
+        // the nearest one above it that this form does not need as it is, off the map if there is a choice
+        let top = p / GRADES * GRADES + GRADES;
+        let h = (p + 1..top).filter(|h| own[*h as usize] > kept(*h)).min_by_key(|h| (own[*h as usize] <= busy[*h as usize], *h))?;
+        own[h as usize] -= 1;
+        for (q, n) in split(h)? { own[q as usize] += n }
+        out.push(h);
+    }
+    Some(out)
+}
 /// How near a form is, 0 to 1, counting everything owned that could go towards it
 pub fn progress(own: &[u32], i: Item) -> f64 {
     fn get(left: &mut [u32], i: Item, n: u32) -> f64 {
         let have = left[i as usize].min(n);
         left[i as usize] -= have;
         let mut w = worth(i) * have as f64;
+        let mut n = n;
+        // a better one of the same shape counts for as many as it would break down into
+        if simple(i) { for h in i + 1..i / GRADES * GRADES + GRADES { while n > have && left[h as usize] > 0 { left[h as usize] -= 1; let k = ((worth(h) / worth(i)) as u32).clamp(1, n - have); w += worth(i) * k as f64; n -= k } } }
         if n > have { if let Some(r) = recipe(i) {
             for (p, k) in &r.parts { w += get(left, *p, k * (n - have)) }
             if let Some((g, k)) = r.any { let mut k = k * (n - have); for j in 0..5 { let p = s(j, g) as usize; let u = left[p].min(k); left[p] -= u; k -= u; w += GRADE_WORTH[g as usize] * u as f64 } }

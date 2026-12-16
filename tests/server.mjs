@@ -82,7 +82,7 @@ for (const [what, m] of [['no save', { n: 1, base: 1 }], ['text', { n: 1, base: 
 is('too big', (await a.post('save', { device: a.device, n: 9, base: 4, save: { x: 'y'.repeat(61_000) } })).status, 413);
 is('apart', await st(b), [0, false, 0, null]);
 r = await a.post('erase', { device: a.device }); is('erased', [r.rev, await st(a)], [5, [5, true, 0, null]]);
-const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree', 'owner', 'grant']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
+const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree', 'owner', 'grant', 'vault', 'draw']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
 g.cookie = '__Host-gematria=' + enc(crypto.getRandomValues(new Uint8Array(32))); is('made-up cookie', (await g.post('state')).status, 401);
 // ---- who may ask ----
 is('another site', (await a.post('state', {}, { origin: 'https://evil.example' })).status, 403); is('no site', (await a.post('state', {}, { origin: '' })).status, 403);
@@ -124,7 +124,7 @@ if ((await new Player().post('google')).client === 'test-client') {
   is('owner: not just anyone', [(await p.post('owner')).status, (await p.post('grant', { n: 100 })).status, (await p.post('state')).owner], [403, 403, false]);
   const o = new Player(); const j = await o.join('owner_test');
   if (j.status === 200) {
-    is('owner: known by name', [(await o.post('state')).owner, (await o.post('grant', { n: 100 })).ok, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, true, 400, 400]);
+    is('owner: known by name', [(await o.post('state')).owner, !!(await o.post('vault', { device: o.device })).vault && (await o.post('grant', { n: 100 })).vault.ot, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, 150, 400, 400]);
     const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,draws,made,map,name,perfect,rank');
     await o.post('name', { name: N('Olive') }); is('owner: by id, whatever the name', (await o.post('state')).owner, true);
     const x = new Player(); await x.join('owner_test'); is('owner: the name alone is not enough', (await x.post('state')).owner, false);
@@ -132,18 +132,42 @@ if ((await new Player().post('google')).client === 'test-client') {
   } else is('owner: test account', j.status, 200);
   await p.post('delete', { name: N('Cat') });
 }
+// ---- the vault ----
+{
+  const p = new Player(), D = { device: p.device }; await p.join(N('Vic'));
+  is('vault: none yet', (await p.post('draw', { ...D, tool: 0, n: 1 })).status, 409);
+  r = await p.post('vault', D); is('vault: a fresh start', [r.vault.own[0], r.vault.notes[16], r.vault.ot, r.league.tier, r.told], [1, 1, 50, 0, 0]);
+  r = await p.post('draw', { ...D, tool: 0, n: 5 }); is('draw: the welcome', [r.got.length, r.vault.ot, r.vault.own[0] + 3 * r.vault.own[1] >= 3, r.vault.own.reduce((a, b) => a + b), r.vault.luck[0][0]], [5, 0, true, 6, 5]);
+  is('draw: nothing left', (await p.post('draw', { ...D, tool: 1, n: 1 })).got.length, 0); is('draw: odd ones', [(await p.post('draw', { ...D, tool: 3, n: 1 })).status, (await p.post('draw', { ...D, tool: 0, n: 11 })).status, (await p.post('draw', { ...D, tool: 0, n: -1 })).status], [400, 400, 400]);
+  const have = r.vault.own[0], song = (n, rank, win = true, id = 'dreaming') => ({ n, t: 'song', song: id, rank, win }), make = (n, tool, id, ...used) => ({ n, t: 'make', tool, id, used });
+  r = await p.post('vault', { ...D, ops: [make(1, 0, 1, [0, 3])] }); is('make: three greys', [r.vault.own[0], r.refused, r.told], [have - 3, 0, 1]);
+  const green = r.vault.own[1];
+  r = await p.post('vault', { ...D, ops: [make(1, 0, 1, [0, 3]), make(2, 0, 43, [37, 2]), make(3, 0, 1, [0, 1]), make(4, 0, 43, []), make(5, 1, 17, [16, 1]), make(6, 0, 0, []), { n: 7, t: 'gift' }, make(8, 0, 99, [0, 3]), make(9, 9, 1, [0, 3])] }); is('make: twice, from nothing, or out of thin air', [r.vault.own[1], r.vault.own[43], r.refused, r.told], [green, 0, 8, 9]);
+  r = await p.post('vault', { ...D, ops: [song(10, 1, false), song(11, 1), song(12, 2), song(13, 2), song(14, 9)] }); is('songs: ten, ten more for a new rank, nothing for a leap', r.vault.ot, 10 + 20 + 20 + 10 + 10);
+  r = await p.post('vault', { ...D, ops: [song(15, 3), song(16, 1, true, 'nowhere'), { n: 17, t: 'rebirth', to: 1 }] }); is('songs: no faster than they can be played', [r.vault.ot, r.refused, r.vault.maps], [70, 3, 0]);
+  is('erase: the vault too', [(await p.post('erase', D)).rev > 0, (await p.post('vault', D)).vault.ot], [true, 50]);
+  // what a guest brings
+  const q = new Player(); await q.join(N('Gus')); const z = k => Array(k).fill(0), bring = { own: z(52), notes: z(48), gear: z(64), ot: 30, luck: { pulls: 60, blue: 3, purple: 9 }, quill: { pulls: 10 }, ranks: { space: { cur: 8, best: 7 } }, maps: 1 }; bring.own[0] = 20; bring.own[5] = 1; bring.notes[16] = 4;
+  r = await q.post('vault', { device: q.device, bring }); is('guest: their collection comes in', [r.vault.own[0], r.vault.own[5], r.vault.ot, r.vault.best.space, r.vault.luck[0]], [20, 1, 30, 7, [60, 3, 9]]);
+  r = await q.post('vault', { device: q.device, bring: { ...bring, ot: 9999 } }); is('guest: once only', r.vault.ot, 30);
+  r = await q.post('vault', { device: q.device, ops: [{ n: 1, t: 'split', id: 5 }, { n: 2, t: 'split', id: 5 }, { n: 3, t: 'split', id: 0 }, { n: 4, t: 'split', id: 4 }, { n: 5, t: 'split', id: 3 }, { n: 6, t: 'split', id: 2 }] }); is('split: all the way back', [r.vault.own.slice(0, 6), r.refused], [[22, 3, 1, 0, 1, 0], 2]);
+  const x = new Player(); await x.join(N('Max')); r = await x.post('vault', { device: x.device, bring: { ...bring, own: Array(52).fill(5) } }); is('guest: too good to be true', [r.vault.own[43], r.vault.ot], [0, 50]);
+  r = await q.post('vault', { device: q.device, ops: [make(11, 1, 17, [16, 3]), { n: 12, t: 'song', song: 'space', rank: 10, win: true }, ...[8, 9, 10].map((k, i) => ({ n: 13 + i, t: 'song', song: 'space', rank: k, win: true })), { n: 16, t: 'rebirth', to: 2 }, { n: 17, t: 'rebirth', to: 2 }] }); is('rebirth: after its trial, once', [r.vault.maps, r.vault.ot, r.vault.notes[17]], [2, 30 + 10 + 20 + 20 + 60 + 200, 1]);
+  is('score: more than this collection could make', (await x.post('finish', { run: (await x.post('start')).run, seed: 1, gen: 7, score: 40000, crew: [], tier: 0 })).status, 409);
+  for (const [w, k] of [[p, 'Vic'], [q, 'Gus'], [x, 'Max']]) await w.post('delete', { name: N(k) });
+}
 // ---- guessing ----
 const q = new Player(), t = []; for (let i = 0; i < 12; i++) t.push((await q.post('recover', { name: N('Bea'), code: 'x' + i })).status); is('guesses stop', [t.filter(s => s === 403).length, t.at(-1)], [10, 429]);
 const f = new Player(), u = []; for (let i = 0; i < 95; i++) u.push((await f.post('board')).status); is('floods stop', [u[0], u.at(-1)], [200, 429]);
 // ---- the leaderboard ----
-const E = { seed: 4242, gen: 2, score: 12000, crew: [1, 2, 3] };
+const E = { seed: 4242, gen: 2, score: 9000, crew: [10, 25, 62 - 1], tier: 0 }; await c.post('vault', { device: c.device }); await b.post('vault', { device: b.device });
 E.run = (await new Player().post('start')).run; const early = (await b.post('start')).run;
 is('too soon', (await c.post('finish', { ...E, run: early })).status, 409);
-for (const [what, m] of [['too much', { score: 99999 }], ['less than nothing', { score: -1 }], ['text', { score: '9' }], ['crew', { crew: [99] }], ['grown', { gen: 8 }]]) is(`score: ${what}`, (await c.post('finish', { ...E, ...m })).status, 400);
+for (const [what, m] of [['too much', { score: 99999 }], ['less than nothing', { score: -1 }], ['text', { score: '9' }], ['crew', { crew: [99] }], ['league', { tier: 5 }], ['grown', { gen: 8 }]]) is(`score: ${what}`, (await c.post('finish', { ...E, ...m })).status, 400);
 if (process.argv[3] !== 'quick') {
   console.log('waiting out a song…'); await new Promise(z => setTimeout(z, 215_000));
-  r = await c.post('finish', E); is('placed, from a run begun as a guest', [r.status, r.mine.name, r.mine.score], [200, N('Adie'), 12000]); is('the same run twice', (await b.post('finish', E)).status, 409);
-  r = await b.post('finish', { ...E, run: early, score: 13000 }); is('above', r.rank < (await c.post('board')).rank, true);
+  r = await c.post('finish', E); is('placed, from a run begun as a guest', [r.status, r.mine.name, r.mine.score], [200, N('Adie'), 9000]); is('the same run twice', (await b.post('finish', E)).status, 409);
+  r = await b.post('finish', { ...E, run: early, score: 9500 }); is('above', r.rank < (await c.post('board')).rank, true);
   await b.post('name', { name: N('Bee') }); is('renamed there too', (await b.post('board')).mine.name, N('Bee'));
 }
 // ---- leaving ----

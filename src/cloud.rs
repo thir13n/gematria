@@ -20,8 +20,9 @@ const EVERY: f64 = 90_000.0;
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Meta { /// empty when signed out
-    pub name: String, id: String, /// the progress here is this account's, not a guest's
-    owned: bool, rev: u64, device: String }
+    pub name: String, pub id: String, /// the progress here is this account's, not a guest's
+    owned: bool, rev: u64, pub device: String, /// the league last heard of
+    pub tier: usize }
 #[derive(Deserialize, Clone)]
 pub struct State { id: String, name: String, rev: u64, mine: bool, heard: u64, at: f64, save: Option<String>, #[serde(default)] code: Option<String>, /// a Google account is linked, and it was how they got in just now
     #[serde(default)] google: bool, #[serde(default)] backup: bool, /// this account runs the game
@@ -47,6 +48,8 @@ impl Meta {
 }
 impl Cloud {
     pub fn load() -> Self { Cloud { meta: Meta::load(), ..Default::default() } }
+    pub fn id(&self) -> &str { &self.meta.id }
+    pub fn set_tier(&mut self, t: usize) { if self.meta.tier != t { self.meta.tier = t; self.meta.store() } }
     pub fn signed_in(&self) -> bool { !self.meta.name.is_empty() }
 }
 
@@ -78,6 +81,8 @@ fn typed(id: &str) -> String { doc().get_element_by_id(id).map_or(String::new(),
 /// Signed in, by whatever means: see to a waiting score, then the two saves
 async fn arrived(st: State) {
     let w = app(|a| { a.cloud.settled = false; a.cloud.waiting.take() }).flatten();
+    // the collection goes first: a score only counts beside one
+    if let Some(b) = app(|a| a.introduction(&st)) { let _ = ask::<serde_json::Value>("vault", b).await; }
     let board = if let Some(e) = &w { place(e).await.ok() } else { None };
     app(|a| {
         // another account's revisions mean nothing here
@@ -90,7 +95,7 @@ async fn arrived(st: State) {
             // back by the spare way in: the next time should be easier
             if backup && !a.wiped { a.account(View::Me); return later("Welcome back. Add a passkey for this device and you will not need Google next time.".into()) }
             if a.sheet == Some(Sheet::Account) { a.close() }
-            a.toast(&board.and_then(|b| b.rank).map_or(format!("Signed in as {name}."), |r| format!("Signed in as {name}. You are number {r} this week.")));
+            a.toast(&board.and_then(|b| b.rank).map_or(format!("Signed in as {name}."), |r| format!("Signed in as {name}. You are {} in your group this week.", crate::app::nth(r))));
         }
     });
 }
@@ -125,7 +130,7 @@ impl App {
         let v = settle(&here, &There { rev: s.rev, mine: s.mine, heard: s.heard });
         self.adopt(&s);
         match v {
-            Verdict::Send => { self.own(s.rev); self.cloud.sent = s.heard; if s.rev == 0 || self.sv.n > s.heard { self.push(true) } }
+            Verdict::Send => { self.own(s.rev); self.vault_sync(); self.cloud.sent = s.heard; if s.rev == 0 || self.sv.n > s.heard { self.push(true) } }
             Verdict::Take => self.take(s),
             Verdict::Ask => { self.cloud.settled = false; self.cloud.found = Some(s); self.account(View::Choose) }
         }
@@ -145,11 +150,12 @@ impl App {
         let mut sv: Save = s.save.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         sv.set = self.sv.set.clone();
         let mut sv = sv.tidy();
+        self.ledger.known = true;
         sv.n = s.heard;
         sv.keep();
         self.own(s.rev);
         self.cloud.sent = s.heard;
-        if self.title { self.sv = sv; crate::ui::start_label(&self.sv) } else { self.wiped = true; let _ = window().location().reload(); }
+        if self.title { self.sv = sv; crate::ui::start_label(&self.sv); self.vault_sync() } else { self.wiped = true; let _ = window().location().reload(); }
     }
     /// Save to the account. `last` is for when the page may be about to go.
     pub fn push(&mut self, last: bool) {
@@ -160,7 +166,7 @@ impl App {
         spawn_local(async move { let r = deliver(body, last).await; app(|a| { a.cloud.busy = false; if let Err(o) = r { if o.status == 401 { a.signed_out() } } }); });
     }
     /// The page may be going: send whatever has not arrived
-    pub fn push_new(&mut self) { if self.sv.n > self.cloud.sent { self.push(true) } }
+    pub fn push_new(&mut self) { self.vault_last(); if self.sv.n > self.cloud.sent { self.push(true) } }
     fn parcel(&mut self) -> serde_json::Value {
         let save = self.main(|sv| sv.for_cloud());
         json!({ "device": self.cloud.meta.device, "n": self.sv.n, "base": self.cloud.meta.rev, "save": save })
@@ -172,6 +178,8 @@ impl App {
     }
     /// Back from another tab or app. If nothing new has happened here, see whether another device has played on.
     pub fn cloud_back(&mut self) { if self.cloud.signed_in() && !self.cloud.busy && self.sheet != Some(Sheet::Account) && self.sv.n <= self.cloud.sent { self.cloud.busy = true; self.cloud.last = js_sys::Date::now(); check() } }
+    /// Hand a new account what its player has collected
+    fn introduction(&mut self, st: &State) -> serde_json::Value { self.ledger.belongs(&st.id); self.ledger.known = st.rev > 0; let l = self.letter(); self.ledger.known = false; l }
     /// Save to the account at the next chance, because something worth keeping just happened
     pub fn cloud_soon(&mut self) { self.cloud.last = 0.0 }
 
@@ -187,7 +195,7 @@ impl App {
         let name = esc(&self.cloud.meta.name);
         let html = match v {
             View::Join => format!(r#"<div class="hd"><h2>Your account</h2>{CLOSE}</div><p>{}</p>{}{NOTE}<div class="row"><button class="btn gold" id="gomake" data-acc data-a="acc-make">Create account</button></div><p class="fine">You confirm with Face ID, a fingerprint or your device’s PIN. There is no password and we never ask for an email. We store your username, progress and scores. Read the <a href="https://monstrdev.com/privacy" target="_blank" rel="noopener">privacy policy</a> and <a href="https://monstrdev.com/terms" target="_blank" rel="noopener">terms</a>.</p><h3>Already have one?</h3><div class="row"><button class="btn alt" data-acc data-a="acc-in">Sign in</button><button class="btn alt" data-acc data-a="acc-lost">Use a recovery code</button></div>{}"#,
-                if let Some(e) = &self.cloud.waiting { format!("Your score of <b>{}</b> is waiting. With an account it goes on the leaderboard, and your progress follows you to any device.", fmt(e.score)) } else { "Keep your progress on every device, and play for a place on the weekly leaderboard. What you have done so far comes with you.".into() },
+                if let Some(e) = &self.cloud.waiting { format!("Your score of <b>{}</b> is waiting. With an account it goes into the Pianissimo league, and your progress follows you to any device.", fmt(e.score)) } else { "Keep your progress on every device, and take a place in the weekly leagues. What you have done so far comes with you.".into() },
                 field("uname", "Pick a username", "gomake", r#"maxlength="16" autocomplete="username" aria-describedby="anote""#), google_box("", "Linked a Google account? It can sign you in.")),
             View::Recover => format!(r#"<div class="hd"><h2>Use a recovery code</h2>{CLOSE}</div><p>This is the code you were given when you made your account.</p>{}{}{NOTE}<div class="row"><button class="btn gold" id="gorec" data-acc data-a="acc-recover">Sign in</button><button class="btn alt" data-acc data-a="account">Back</button></div>{}"#,
                 field("uname", "Username", "gorec", r#"maxlength="16" autocomplete="username""#), field("ucode", "Recovery code", "gorec", r#"maxlength="40" autocomplete="off" aria-describedby="anote""#), google_box("Lost the code too?", "If you linked a Google account, it can sign you in.")),
@@ -201,7 +209,7 @@ impl App {
                 let there: Save = self.cloud.found.as_ref().and_then(|s| s.save.as_deref()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
                 let at = self.cloud.found.as_ref().map_or(0.0, |s| s.at);
                 let here = self.main(|s| (stats(s), s.last));
-                format!(r#"<div class="hd"><h2>Which progress?</h2></div><p>This device and your account have gone different ways. Pick the one to go on with. The other is replaced.</p><button class="pick" data-a="acc-theirs"><b>Your account</b><span>{}</span><small>Saved {}</small></button><button class="pick" data-a="acc-mine"><b>This device</b><span>{}</span><small>Saved {}</small></button>"#, stats(&there), ago(at), here.0, ago(here.1))
+                format!(r#"<div class="hd"><h2>Which progress?</h2></div><p>This device and your account have gone different ways. Pick the one to go on with. Either way, your shapes, notes, gear and Overtones are the ones your account holds.</p><button class="pick" data-a="acc-theirs"><b>Your account</b><span>{}</span><small>Saved {}</small></button><button class="pick" data-a="acc-mine"><b>This device</b><span>{}</span><small>Saved {}</small></button>"#, stats(&there), ago(at), here.0, ago(here.1))
             }
         };
         self.show(Sheet::Account, &html);
@@ -245,7 +253,7 @@ impl App {
             "acc-copy" => { let _ = js_sys::Reflect::get(&window(), &"gemCopy".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).map(|f| f.call1(&window(), &self.cloud.code.as_str().into())); }
             "acc-saved" => self.close(),
             "acc-theirs" => if let Some(s) = self.cloud.found.take() { self.take(s); if !self.wiped { self.close() } },
-            "acc-mine" => if let Some(s) = self.cloud.found.take() { self.own(s.rev); self.save(); self.push(true); self.close() },
+            "acc-mine" => if let Some(s) = self.cloud.found.take() { self.own(s.rev); self.save(); self.push(true); self.vault_sync(); self.close() },
             "acc-name" => { let name = typed("uname"); run("Checking that name…", async move {
                 #[derive(Deserialize)]
                 struct N { name: String }
@@ -279,12 +287,12 @@ impl App {
                 if !safe { return Err("Your latest progress has not reached your account yet. Try again when you are online.".into()) }
                 deliver(body, false).await.map_err(|o| if o.status == 409 { "Another device has played since. Choose which progress to keep first.".into() } else { oops(o) })?;
                 ask::<serde_json::Value>("out", json!({})).await.map_err(oops)?;
-                app(|a| { a.cloud.meta.forget(); a.start_over() });
+                app(|a| { a.cloud.meta.forget(); a.ledger.forget(); a.start_over() });
                 Ok(())
             }) }
             "acc-delete" => { let name = typed("dname"); run("Deleting…", async move {
                 ask::<serde_json::Value>("delete", json!({ "name": name })).await.map_err(oops)?;
-                app(|a| { a.cloud.meta.forget(); a.cloud.settled = false; a.who(); a.account(View::Join) });
+                app(|a| { a.cloud.meta.forget(); a.ledger.forget(); a.league = Default::default(); a.cloud.settled = false; a.who(); a.account(View::Join) });
                 later("Your account is gone. Progress on this device is still here.".into());
                 Ok(())
             }) }
@@ -299,7 +307,7 @@ impl App {
             #[derive(Deserialize)]
             struct R { rev: u64 }
             let r = ask::<R>("erase", json!({ "device": device() })).await;
-            app(|a| match r { Ok(r) => { a.cloud.meta.rev = r.rev; a.cloud.meta.store(); a.start_over() } Err(_) => { a.close(); a.toast("Nothing was erased: your account could not be reached. Try again when you are online.") } });
+            app(|a| match r { Ok(r) => { a.cloud.meta.rev = r.rev; a.cloud.meta.store(); a.ledger.forget(); a.start_over() } Err(_) => { a.close(); a.toast("Nothing was erased: your account could not be reached. Try again when you are online.") } });
         });
     }
     /// Enter, pressed in one of the sheet's boxes

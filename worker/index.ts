@@ -6,10 +6,11 @@ import { Accounts, type Person, type State } from "./accounts";
 import { Board } from "./board";
 import { vouched } from "./google";
 import { fold, wrong } from "./names";
+import { LEAGUES, reach, type Op } from "./vault";
 import { ALGS, claimed, digest, made, random, signed, site } from "./passkey";
 export { Accounts, Board };
 
-interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts>; /** empty until there is one, which hides the button */ GOOGLE_CLIENT?: string; /** the username that runs the game, and the moment it must have existed by */ OWNER?: string; OWNER_BEFORE?: string; /** only for the tests */ GOOGLE_CERTS?: string }
+interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts>; /** empty until there is one, which hides the button */ GOOGLE_CLIENT?: string; /** the username that runs the game, and the moment it must have existed by */ OWNER?: string; OWNER_BEFORE?: string; /** only for the tests: which week it is, and where Google's keys are */ WEEK?: string; GOOGLE_CERTS?: string }
 
 // In the order the weeks run: seconds long, and the most a first-growth run could score, with a little to spare.
 // tests/stages.rs checks these against the game.
@@ -44,7 +45,7 @@ export default {
     // the page itself is the only caller: no other site may post here from someone's browser
     if (req.headers.get("origin") !== url.origin) return no("wrong origin", 403);
     const text = await req.text();
-    if (text.length > (path === "/api/save" ? 60_000 : 8000)) return no("too long", 413);
+    if (text.length > (path === "/api/save" || path === "/api/vault" ? 60_000 : 8000)) return no("too long", 413);
     let m: Record<string, unknown>;
     try { m = JSON.parse(text || "{}") } catch { return no("not json") }
     if (!m || typeof m !== "object" || Array.isArray(m)) return no("not json");
@@ -57,9 +58,17 @@ export default {
     const token = req.headers.get("cookie")?.split(/;\s*/).find((c) => c.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
     const pass = token ? await digest("stay:" + token) : null;
     const me: Person | null = pass ? await all.who(pass) : null;
-    if (me && (path === "/api/state" || path === "/api/owner")) await all.claim(env.OWNER ?? "", Number(env.OWNER_BEFORE ?? 0));
-    const now = weekOf(Date.now());
+    if (me && (["/api/state", "/api/owner", "/api/vault"].includes(path))) await all.claim(env.OWNER ?? "", Number(env.OWNER_BEFORE ?? 0));
+    const now = env.WEEK ? Number(env.WEEK) : weekOf(Date.now());
     const board = (w: number) => env.BOARD.get(env.BOARD.idFromName(`week-${w}`));
+    const room = (week: number, tier: number, grp: number) => env.BOARD.get(env.BOARD.idFromName(`week-${week}-${tier}-${grp}`));
+    // a run begun before midnight on Sunday may still be playing, so a week is settled ten minutes after it ends
+    const late = !env.WEEK && Date.now() - (now * 7 + 4) * DAY < 10 * MINUTE;
+    const settle = async (id: string) => {
+      const l = await all.league(id);
+      if (l.week > 0 && (l.week < now - 1 || (l.week === now - 1 && !late))) await all.award(id, l.week, await room(l.week, l.tier, l.grp).standing(id));
+      return all.league(id);
+    };
     const device = typeof m.device === "string" && /^[\w-]{8,40}$/.test(m.device) ? m.device : "none";
 
     /** Sign someone in, and send back everything the game needs to pick up where they left off */
@@ -142,14 +151,27 @@ export default {
         return say({ ok: true }, 200, stayFor("", 0));
       }
       // ---- for someone signed in ----
-      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": case "/api/owner": case "/api/grant": {
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": case "/api/owner": case "/api/grant": case "/api/vault": case "/api/draw": {
         if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
         switch (path) {
           // the owner's page: who plays, and Overtones for testing with
           case "/api/owner": case "/api/grant": {
             if (!await all.owns(me.id)) return no("This page is for the owner.", 403);
             if (path === "/api/owner") return say(await all.players());
-            return int(m.n, 1, 100_000) ? say({ ok: true }) : no("bad amount");
+            if (!int(m.n, 1, 100_000)) return no("bad amount");
+            return say({ vault: await all.grant(me.id, m.n) });
+          }
+          // what a device has done since last time goes in, and the collection as it truly stands comes back
+          case "/api/vault": {
+            const ops = Array.isArray(m.ops) ? (m.ops as Op[]).slice(0, 400) : [];
+            const r = await all.sync(me.id, device, ops, m.bring ?? null);
+            const l = await settle(me.id);
+            return say({ ...r, vault: l.last ? await all.vault(me.id) : r.vault, league: { tier: l.tier, last: l.last } });
+          }
+          case "/api/draw": {
+            if (!int(m.tool, 0, 2) || !int(m.n, 1, 10)) return no("bad draw");
+            const r = await all.draw(me.id, m.tool, m.n);
+            return r ? say(r) : no("Your collection is not ready yet. Try again in a moment.", 409);
           }
           case "/api/state": return say(await all.state(me.id, device));
           case "/api/save": {
@@ -159,6 +181,7 @@ export default {
           }
           case "/api/erase": {
             const s = await all.state(me.id, device);
+            await all.restart(me.id);
             return say({ rev: await all.keep(me.id, device, 0, s?.rev ?? 0, null) });
           }
           case "/api/add": {
@@ -184,12 +207,14 @@ export default {
             if (bad) return no(bad);
             if (await slow("name", 10, HOUR)) return no("That is a lot of names. Try again in an hour.", 429);
             if (!await all.rename(me.id, m.name as string)) return no("That name is taken. Try another.", 409);
-            for (const w of [now, now - 1]) await board(w).rename(me.id, m.name as string);
+            const l = await all.league(me.id);
+            if (l.week) await room(l.week, l.tier, l.grp).rename(me.id, m.name as string);
             return say({ name: m.name });
           }
           case "/api/delete": {
             if (typeof m.name !== "string" || fold(m.name) !== fold(me.name)) return no("Type your username to delete the account.");
-            for (const w of [now, now - 1]) await board(w).remove(me.id);
+            const l = await all.league(me.id);
+            if (l.week) await room(l.week, l.tier, l.grp).remove(me.id);
             await all.remove(me.id);
             return say({ ok: true }, 200, stayFor("", 0));
           }
@@ -200,15 +225,31 @@ export default {
       case "/api/board": case "/api/start": case "/api/finish": {
         // a run may finish in the week after it began
         const week = int(m.week, now - 1, now) ? m.week : now;
-        if (path === "/api/board") return say({ week, ...(await board(week).top(me?.id ?? null)) });
+        /** The group someone plays with, or the one they would join */
+        const show = async () => {
+          const l = me ? await settle(me.id) : null;
+          const tier = l?.tier ?? 0, grp = l && l.week === now ? l.grp : await all.filling(now, tier);
+          return say({ week: now, league: { tier, last: l?.last ?? null }, ...(await room(now, tier, grp).top(me?.id ?? null)) });
+        };
+        if (path === "/api/board") return show();
         if (path === "/api/start") return week === now ? say({ run: await board(week).begin() }) : no("that week is over");
         if (!me) return no("sign in first", 401);
         const [seconds, most] = SONGS[week % SONGS.length];
-        if (typeof m.run !== "string" || !int(m.seed, 0, 0xffff_ffff) || !int(m.gen, 0, FULL)) return no("bad entry");
+        if (typeof m.run !== "string" || !int(m.seed, 0, 0xffff_ffff) || !int(m.gen, 0, FULL) || !int(m.tier, 0, LEAGUES - 1)) return no("bad entry");
         if (!int(m.score, 1, Math.ceil(most * (1 + 0.5 * m.gen)))) return no("bad score");
-        if (!Array.isArray(m.crew) || m.crew.length > 18 || !m.crew.every((c) => int(c, 0, 9))) return no("bad crew");
-        const why = await board(week).finish(me, m.run, { seed: m.seed, gen: m.gen, score: m.score, crew: m.crew as number[] }, seconds);
-        return why ? no(why, 409) : say({ week, ...(await board(week).top(me.id)) });
+        if (!Array.isArray(m.crew) || m.crew.length > 18 || !m.crew.every((c) => int(c, 0, 61))) return no("bad crew");
+        if (week < now && !late) return no("that week is over");
+        const v = await all.vault(me.id);
+        if (!v) return no("no collection yet", 409);
+        await settle(me.id);
+        const why = await board(week).spend(m.run, seconds);
+        if (why) return no(why, 409);
+        const s = await all.seat(me.id, week);
+        // played by another league's rules: begun before moving up or down, or before signing in
+        if (s.tier !== m.tier) return no("That run was played in another league.", 409);
+        if (m.score > reach(v, s.tier) * (1 + 0.5 * m.gen)) return no("bad score");
+        await room(week, s.tier, s.grp).place(me, { seed: m.seed, gen: m.gen, score: m.score, crew: m.crew as number[] }, !!v.barred || await all.owns(me.id));
+        return show();
       }
     }
     return no("no such thing", 404);

@@ -9,6 +9,8 @@ use wasm_bindgen_futures::spawn_local;
 
 #[derive(Deserialize, Clone)]
 struct Player { name: String, made: f64, at: f64, map: u32, rank: u32, perfect: u32, draws: u32 }
+#[derive(Deserialize)]
+struct Granted { vault: Option<crate::vault::Vault> }
 #[derive(Deserialize, Clone)]
 struct Players { count: u32, players: Vec<Player> }
 fn day(at: f64) -> String { if at == 0.0 { return "never".into() } let d = (js_sys::Date::now() - at) / 86_400_000.0; if d < 0.04 { "just now".into() } else if d < 1.0 { format!("{:.0} h ago", d * 24.0) } else { format!("{d:.0} days ago") } }
@@ -25,12 +27,12 @@ impl App {
             });
         });
     }
-    /// The server says yes or no; the Overtones land in this player's own save
+    /// The server says yes or no, and adds them to what the account holds
     pub fn grant(&mut self, n: u32) {
         spawn_local(async move {
-            let r = ask::<serde_json::Value>("grant", json!({ "n": n })).await;
+            let r = ask::<Granted>("grant", json!({ "n": n })).await;
             app(|a| match r {
-                Ok(_) => { a.sv.ot = a.sv.ot.saturating_add(n); a.save(); a.cloud_soon(); crate::ui::text("own-ot", &fmt(a.sv.ot as f64)); a.toast(&format!("{} Overtones added.", fmt(n as f64))) }
+                Ok(g) => { if let Some(v) = g.vault { a.settled_in(&v) } crate::ui::text("own-ot", &fmt(a.sv.ot as f64)); a.toast(&format!("{} Overtones added.", fmt(n as f64))) }
                 Err(o) => a.toast(&o.say()),
             });
         });

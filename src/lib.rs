@@ -35,6 +35,8 @@ mod owner;
 #[cfg(target_arch = "wasm32")]
 mod studio;
 #[cfg(target_arch = "wasm32")]
+mod vault;
+#[cfg(target_arch = "wasm32")]
 mod poster;
 #[cfg(target_arch = "wasm32")]
 mod ui;

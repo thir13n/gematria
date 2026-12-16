@@ -30,10 +30,12 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub lv: [u32; SLOTS], /// Overtones, which pay for draws, and the state of the dice
     pub ot: u32, pub luck: Luck, /// how many of each note are owned, the bars they are written in, and the Quill's own dice
     pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck, /// Ophanim's gear, the part of the music its clef reads, and the Foundry's dice
-    pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck }
+    pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck, /// the last week whose league result has been announced
+    pub told: u32 }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default() } } }
+impl Bag { pub fn maps(&self) -> u32 { self.maps } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default(), told: 0 } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -80,6 +82,8 @@ impl Save {
         if s.quill.dice == 0 { s.quill.dice = (chance() * u32::MAX as f64) as u32 | 1 }
         s.settle();
         while s.seed == 0 { s.seed = (chance() * u32::MAX as f64) as u32 }
+        // scores from before leagues cannot be compared with those since
+        if !s.plant.own { s.plant = Plant { week: s.plant.week, seed: s.plant.seed, own: true, ..Default::default() } }
         s.season();
         self
     }
@@ -99,7 +103,7 @@ impl Save {
         let w = week_of(clock());
         if self.plant.week == w { return }
         if self.plant.tries > 0 { self.garden.insert(0, self.plant.clone()); self.garden.truncate(52) }
-        self.plant = Plant { week: w, seed: seed_for(self.seed, w), ..Default::default() };
+        self.plant = Plant { week: w, seed: seed_for(self.seed, w), own: true, ..Default::default() };
     }
     pub fn swap(&mut self, b: &mut Bag) {
         use std::mem::swap;
@@ -157,6 +161,8 @@ impl Save {
         for p in &out { self.gear[*p as usize] += 1 }
         out
     }
+    /// What the server drew has been added already: find places for it
+    pub fn drawn(&mut self, tool: u8, got: &[u8]) { match tool { 0 => { self.fill(); } 1 => for i in got { for b in 0..notes::open(self.maps) { if self.write(b, *i) { break } } }, _ => {} } }
     /// Starlight earned in this many seconds away
     pub fn away(&self, secs: f64) -> f64 { let o = self.worn()[gear::OSTINATO]; self.rate * 0.2 * (1.0 + o.map_or(0.0, gear::value)) * secs.clamp(0.0, if o.is_some_and(gear::gold) { 57600.0 } else { 28800.0 }) }
     /// One grey quarter, already written down
@@ -196,6 +202,10 @@ impl Save {
     }
     /// Every raise there is to make, the lowest first. Returns how many.
     pub fn merge_all(&mut self) -> u32 { let mut k = 0; while let Some(n) = { let w = self.written(); (0..NOTES as Note).filter(|n| notes::can(&self.notes, &w, *n)).min_by_key(|n| notes::grade(*n)) } { if !self.merge(n, true) { break } k += 1 } k }
+    /// The lowest raise there is to make, and what it uses
+    pub fn next_merge(&self) -> Option<(Note, Vec<(Note, u32)>)> { let w = self.written(); (0..NOTES as Note).filter_map(|n| Some((n, notes::spend(&self.notes, &w, n, true)?))).min_by_key(|n| notes::grade(n.0)) }
+    pub fn forge_cost(&self, p: Piece) -> Option<Vec<(Piece, u32)>> { notes::spend_of(gear::SLOTS as u8, &self.gear, &gear::busy(&self.gear), p, true) }
+    pub fn next_forge(&self) -> Option<(Piece, Vec<(Piece, u32)>)> { (0..PIECES as Piece).filter_map(|p| Some((p, self.forge_cost(p)?))).min_by_key(|p| gear::grade(p.0)) }
     pub fn mergeable(&self) -> usize { let w = self.written(); (0..NOTES as Note).filter(|n| notes::can(&self.notes, &w, *n)).count() }
     pub fn quill(&mut self, n: u32) -> Vec<Note> {
         if self.ot < n * DRAW { return vec![] }
@@ -276,6 +286,17 @@ impl Save {
         self.fill();
         true
     }
+    /// Break a shape back down into what it was made from. One taken off the map leaves its circle to the best of them.
+    pub fn split(&mut self, i: Item) -> bool {
+        let Some(parts) = forms::split(i).filter(|_| self.own[i as usize] > 0) else { return false };
+        self.own[i as usize] -= 1;
+        let off = (self.busy()[i as usize] > self.own[i as usize]).then(|| (0..SLOTS).filter(|s| self.crew[*s].is_some_and(|c| c.item == i)).min_by_key(|s| self.lv[*s])).flatten();
+        for (p, n) in &parts { self.own[*p as usize] += n }
+        if let Some(s) = off { self.crew[s] = None; let best = parts.iter().map(|p| p.0).max_by(|a, b| forms::power(*a).total_cmp(&forms::power(*b))); if let Some(b) = best { self.place(s, b) } }
+        self.fill();
+        true
+    }
+    pub fn plan(&self, i: Item) -> Option<Vec<Item>> { forms::plan(&self.own, &self.busy(), i) }
     /// Anything at all that could be made from shapes to spare
     pub fn makeable(&self) -> bool { let b = self.busy(); let free: Vec<u32> = self.own.iter().zip(&b).map(|(a, b)| a.saturating_sub(*b)).collect(); (0..ITEMS).any(|i| forms::can(&free, i as Item)) }
     /// Draw this many shapes, if there are Overtones for them
@@ -303,10 +324,8 @@ impl Save {
     }
     pub fn perfects(&self) -> usize { self.own.iter().skip(forms::GOLD as usize).filter(|n| **n > 0).count() }
 }
-/// Overtones for finishing any song, for a rank never cleared before, for a trial never cleared before, for the first
-/// weekly run of a week, and for Rebirth
+/// Overtones for finishing any song, for a rank never cleared before, for a trial never cleared before, and for Rebirth
 pub const SONG_OT: u32 = 10;
 pub const RANK_OT: u32 = 10;
 pub const TRIAL_OT: u32 = 50;
-pub const WEEK_OT: u32 = 50;
 pub const REBIRTH_OT: u32 = 200;

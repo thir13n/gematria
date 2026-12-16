@@ -23,6 +23,10 @@ Six kinds of written note, drawn with the Quill and raised from grey to gold, fi
 
 The Foundry casts eight musical markings for Ophanim: Clef, Arpeggio, Crescendo, Ostinato, Coda, Da Capo, Dal Segno and Fermata. They climb the same grades as notes, each does what the marking means, and the best of each is always worn.
 
+## Leagues and the vault
+
+Signed in, a collection lives on the server. Draws are rolled there, and everything else a device does (combining, breaking down, finishing a song, Rebirth) is sent as a list that the server checks by the same rules; `tests/forms.rs` holds the two sets of rules together. The weekly challenge is five leagues, from Pianissimo to Fortissimo, in groups of up to 100, each with tougher notes. Everyone plays with their own collection but starts from no starlight or levels. Weeks turn at midnight UTC on Sunday night; the top tenth moves up, the bottom tenth down, and places pay Overtones the next time each player opens the game. `tests/leagues.mjs` plays out a week.
+
 ## Layout
 
 | Path | What it is |
@@ -44,6 +48,7 @@ The Foundry casts eight musical markings for Ophanim: Clef, Arpeggio, Crescendo,
 | `src/forms.rs`, `src/glyph.rs`, `src/studio.rs` | What can be collected, how it combines and is drawn, and the Studio |
 | `src/notes.rs` | The six notes, their grades and the bars they fit in |
 | `src/gear.rs` | Ophanim's gear and what each piece does |
+| `src/vault.rs`, `worker/vault.ts` | The collection as the server keeps it, on both sides |
 | `src/owner.rs` | The owner's page: players, and Overtones for testing. The server decides who sees it |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
 | `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |

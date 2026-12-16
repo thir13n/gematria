@@ -33,14 +33,21 @@ pub fn twist(week: u32) -> Twist { [Twist::Plain, Twist::Gifts, Twist::Rich, Twi
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Plant { pub week: u32, pub seed: u32, pub gen: u32, pub best: f64, pub tries: u32, /// the shapes that stood on it at its best, 0 for none, and how grown it was then
-    pub crew: Vec<u8>, pub shown: u32 }
+    pub crew: Vec<u8>, pub shown: u32, /// played with the player's own collection, as it has been since leagues began
+    pub own: bool }
 /// A short name for a seed, to show beside the map
 pub fn tag(seed: u32) -> String { let h = format!("{:06X}", (seed ^ seed >> 13) & 0xff_ffff); format!("{}-{}", &h[..3], &h[3..]) }
 /// The seed someone starts a week with: theirs alone, but the same each time they open the game
 pub fn seed_for(player: u32, week: u32) -> u32 { hash(&format!("{player}:{week}")) }
 
 /// How fast the notes toughen: this much more with every tenth of the song
-pub fn climb(gen: u32) -> f64 { 1.38 + 0.07 * gen as f64 }
+pub fn climb(gen: u32) -> f64 { 1.65 + 0.05 * gen as f64 }
+/// The five leagues, named for how loudly music is played: name, marking, and how tough their notes are
+pub const LEAGUES: [(&str, &str, f64); 5] = [("Pianissimo", "pp", 0.4), ("Piano", "p", 0.8), ("Mezzo", "mf", 1.6), ("Forte", "f", 3.0), ("Fortissimo", "ff", 6.0)];
+/// Overtones by place: 1st, 2nd, 3rd, to 10th, to 25th, and everyone else who played
+pub const PRIZES: [(&str, [u32; 5]); 6] = [("1st", [500, 625, 750, 1000, 1500]), ("2nd", [350, 440, 525, 700, 1050]), ("3rd", [250, 310, 375, 500, 750]), ("4th to 10th", [150, 190, 225, 300, 450]), ("11th to 25th", [100, 125, 150, 200, 300]), ("26th on", [50, 60, 75, 100, 150])];
+/// How many at the top of a group this size move up, and how many at the bottom move down
+pub fn moving(of: u32) -> (u32, u32) { if of < 20 { (1, 0) } else { (of / 10, of / 10) } }
 /// Toughness, pay and starting starlight for a generation
 pub fn rules(gen: u32, t: Twist) -> (f64, f64, f64) {
     let g = gen as i32;

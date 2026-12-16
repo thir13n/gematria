@@ -4,7 +4,7 @@ use crate::art::{build, PALETTES};
 use crate::forms::{self, Item, GOLD};
 use crate::save::{Save, Settings};
 use crate::sim::*;
-use crate::talents::{branches, gyro_cost, Branch, GYRO};
+use crate::talents::{branches, gyro_cost, Branch};
 use std::rc::Rc;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
@@ -39,7 +39,7 @@ pub async fn sleep(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(p).await;
 }
 /// The shapes of a plant's best run. Circles open in a fixed order, so they still fit once it has grown.
-fn shapes_of(p: &crate::weekly::Plant) -> Vec<Option<Item>> { p.crew.iter().map(|k| (*k > 0).then(|| GOLD + (*k - 1) % 9)).collect() }
+fn shapes_of(p: &crate::weekly::Plant) -> Vec<Option<Item>> { p.crew.iter().map(|k| (*k > 0).then(|| if *k >= 10 { (*k - 10).min(forms::ITEMS as u8 - 1) } else { GOLD + (*k - 1) % 9 })).collect() }
 fn time_left() -> String { let h = (crate::weekly::left(js_sys::Date::now()) / 3_600_000.0).ceil() as u32; if h >= 48 { format!("{} days left", h / 24) } else { format!("{h} hours left") } }
 fn week_date(w: u32) -> String { let d = js_sys::Date::new(&((w as f64 * 7.0 + 4.0) * 86_400_000.0).into()); let m = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.get_utc_month() as usize]; format!("{} {m} {}", d.get_utc_date(), d.get_utc_full_year()) }
 pub fn esc(s: &str) -> String { s.chars().map(|c| if "&<>\"'".contains(c) { format!("&#{};", c as u32) } else { c.to_string() }).collect() }
@@ -237,7 +237,7 @@ impl App {
         if matches!(was, Sheet::Pause | Sheet::Rebirth | Sheet::Week | Sheet::Poster | Sheet::Account) && self.paused { self.resume() }
     }
     pub fn slot_sheet(&mut self, i: usize) {
-        let Some(c) = self.sv.crew[i] else { return self.hire_sheet(i, false) };
+        let Some(c) = self.sv.crew[i] else { return self.spare_sheet(i, false) };
         let k = c.id.spec();
         self.texts.remove("ub");
         self.texts.remove("sl");
@@ -267,7 +267,7 @@ impl App {
                 self.put("sl", format!("{}{}", c.lvl, if c.lvl % 10 == 9 { " (next level: \u{d7}1.6)" } else { "" }));
                 let lent = blessing(&self.sv.crew, &self.lay, i);
                 let note = if c.id == Shape::Tree { format!(", lends +{:.0}%", c.lends() * 100.0) } else if lent > 0.0 { format!(" (+{:.0}% from a Tree)", lent * 100.0) } else { String::new() };
-                self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * c.might() * if self.home.is_some() { 1.0 } else { SHOWN } * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
+                self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * c.might() * SHOWN * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
                 let b = |n: u32, t: String| { let q = cost_n(c.lvl, n.max(1)); format!(r#"<button class="btn gold" data-a="up" data-n="{n}" {}>{t}<small class="num">{STAR}{}</small></button>"#, if n < 1 || q > gold { "disabled" } else { "" }, fmt(q)) };
                 if !forms::perfect(c.item) { self.fill("tal", format!(r#"<button class="lnk" data-a="item" data-i="{}">See what {} can become</button>"#, c.item, forms::title(c.item))) } else {
                 let free = c.unspent();
@@ -288,7 +288,7 @@ impl App {
                 let have = self.sv.gyro;
                 let cost = gyro_cost(have.iter().map(|g| *g as u32).sum());
                 let ok = self.sv.gold >= cost;
-                self.fill("tal", format!(r#"<div class="th"><h3>Tuning</h3><span>{}</span></div>{}"#, if self.home.is_some() { "Perfect notes answer the malformed" } else { "For the notes you send out" }, branch_cards(if self.home.is_some() { &GYRO } else { &crate::talents::ARMY }, have, |_| ok, &format!("{STAR}{}", fmt(cost)), |i| (i > 0 && have[0] == 0).then_some("Opens with Perfect pitch"))));
+                self.fill("tal", format!(r#"<div class="th"><h3>Tuning</h3><span>{}</span></div>{}"#, "For the notes you send out", branch_cards(&crate::talents::ARMY, have, |_| ok, &format!("{STAR}{}", fmt(cost)), |i| (i > 0 && have[0] == 0).then_some("Opens with Perfect pitch"))));
             }
             _ => {}
         }
@@ -305,20 +305,11 @@ impl App {
         let cards: String = have.iter().map(|i| { let k = forms::shape(*i).spec(); format!(r#"<button class="who" data-a="hire" data-id="{i}" style="--k:{}">{}<b>{}</b><em>{}</em>{}. Strong on {}.</button>"#, hex(forms::col(*i)), crate::studio::pic(*i), forms::title(*i), k.rhythm, k.what, BANDS[k.band]) }).collect();
         let note = if open { format!("This circle is at level {}. Whatever stands here plays at it.", self.sv.lv[slot]) } else if c > 0.0 { format!(r#"Opening this circle costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each one costs more than the last."#, fmt(c)) } else { "Your first circle is free.".into() };
         let gift = self.gift_line(slot);
-        let none = if have.is_empty() { r#"<p style="margin-top:12px">Every shape you own is already on the map. Draw more in the Studio, or move one here: hold it, then tap this circle.</p><div class="row" style="margin-top:12px"><button class="btn gold" data-a="studio" data-i="3">Open the Studio</button></div>"# } else { "" };
+        let none = if have.is_empty() && self.home.is_some() { r#"<p style="margin-top:12px">Every shape you own is already on the map.</p>"# } else if have.is_empty() { r#"<p style="margin-top:12px">Every shape you own is already on the map. Draw more in the Studio, or move one here: hold it, then tap this circle.</p><div class="row" style="margin-top:12px"><button class="btn gold" data-a="studio" data-i="3">Open the Studio</button></div>"# } else { "" };
         self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<p>{note}</p>{none}<div class="crew">{cards}</div>"#, if swap { "Swap in" } else if open { "Place a shape" } else { "Open a circle" }));
         self.refresh_prices();
     }
     fn gift_line(&self, slot: usize) -> String { self.lay.gift(slot).map_or(String::new(), |g| format!(r#"<p class="gift" style="--g:{}"><b>{}</b> A shape here {}.</p>"#, hex(crate::poster::gift_col(g)), g.name(), g.what())) }
-    fn hire_sheet(&mut self, slot: usize, swap: bool) {
-        if self.home.is_none() { return self.spare_sheet(slot, swap) }
-        let c = hire_cost(self.sv.hired());
-        let cards: String = Shape::ALL.iter().enumerate().map(|(i, s)| { let k = s.spec(); format!(r#"<button class="who" data-a="hire" data-id="{0}"><canvas data-p="{0}"></canvas><b>{1}</b><em>{2}</em>{3}. Strong on {4}.</button>"#, GOLD as usize + i, k.name, k.rhythm, k.what, BANDS[k.band]) }).collect();
-        let note = if swap { "The level stays. Talents start over.".into() } else if c > 0.0 { format!(r#"Costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each new circle costs more."#, fmt(c)) } else { "Your first shape is free.".into() };
-        let gift = self.gift_line(slot);
-        self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<p>{note}</p><div class="crew">{cards}</div>"#, if swap { "Swap in" } else { "Draw which shape?" }));
-        self.refresh_prices();
-    }
     pub fn gyro_sheet(&mut self) {
         self.texts.remove("tal");
         self.show(Sheet::Gyro, &format!(r#"<div class="hd"><h2>Ophanim</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Wheels within wheels, around an eye that never loses the song. While they turn, the tone holds. Malformed notes that reach them knock them off balance.</p><dl><dt>Balance</dt><dd class="num">{} health</dd><dt>Followers</dt><dd class="num">{}, damage ×{}</dd></dl></div></div><div class="row"><button class="btn gold" id="hb" data-a="heart">+6 health<small class="num">{STAR}{}</small></button></div><div id="tal"></div>"#,
@@ -336,7 +327,7 @@ impl App {
         let credits: String = songs.iter().chain(&self.weeks).map(|s| format!("<li>{}, {}</li>", s.name, s.by)).collect();
         self.sv.season();
         let (wk, plant) = (self.week_song(self.sv.plant.week), self.sv.plant.clone());
-        let week = format!(r#"<button class="song week" data-a="week"><canvas id="wkc"></canvas><span><b class="hz">Weekly challenge</b><b>{}</b><span class="sd">{}</span><span class="m num">{}</span></span></button>"#, wk.title(), if plant.tries == 0 { "A new song, and a map nobody else has".into() } else { format!("Growth {} \u{b7} best {}", plant.gen + 1, fmt(plant.best)) }, time_left());
+        let week = format!(r#"<button class="song week" data-a="week"><canvas id="wkc"></canvas><span><b class="hz">Weekly challenge</b><b>{}</b><span class="sd">{}</span><span class="m num">{}</span></span></button>"#, wk.title(), if plant.tries == 0 { format!("{} league", crate::weekly::LEAGUES[if self.cloud.signed_in() { self.cloud.meta.tier.min(4) } else { 0 }].0) } else { format!("Growth {} \u{b7} best {}", plant.gen + 1, fmt(plant.best)) }, time_left());
         self.show(Sheet::Setlist, &format!(r#"<div class="hd"><h2>Setlist</h2>{CLOSE}</div>{week}{cards}
 <label class="file"><h3>Play your own song</h3><p>It grows a map of its own from the music and your seed, and keeps growing as you climb. The file is read on this device and never uploaded. Its key is nudged to the nearest of the nine tones, which changes the speed slightly. Turn that off under Pause.</p><input type="file" id="own" accept="audio/*"></label>
 <details><summary>About the tones</summary><p>174, 285, 396, 417, 528, 639, 741, 852 and 963 Hz are the “solfeggio frequencies” of sound-healing circles. The meanings are that tradition’s, not proven medicine. In gematria’s digit sums every one reduces to 3, 6 or 9. Each song’s home note, drone and bowl sit on its tone.</p></details>
@@ -406,13 +397,19 @@ impl App {
         let garden: Vec<crate::weekly::Plant> = self.sv.garden.iter().take(12).cloned().collect();
         let cards: String = garden.iter().enumerate().map(|(i, g)| { let s = self.week_song(g.week); format!(r#"<button class="plot" data-a="poster" data-i="{}" aria-label="Poster of {}"><canvas id="gp{i}"></canvas><b>{}</b><small class="num">Growth {} · {}</small></button>"#, i + 1, esc(s.title()), esc(s.title()), g.gen + 1, fmt(g.best)) }).collect();
         let full = p.gen >= crate::organic::FULL;
-        self.show(Sheet::Week, &format!(r#"<div class="hd"><h2>Weekly challenge</h2>{CLOSE}</div><p><b style="color:{}">{} Hz · {}</b> by {}. {}.</p><canvas id="wkm" class="plant" role="img" aria-label="Your map for this week, growth {}"></canvas><p>Everyone gets the same song and the same fresh start. The music draws the map, and your own seed makes it yours. {}</p><div class="stats num"><div><b>{} of {}</b>growth</div><div><b>{}</b>best score</div><div><b>{}</b>seed</div></div><p><b>{}.</b> {}</p><div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="poster" data-i="0">Poster</button>{}</div>{}{}"#,
-            hex(PALETTES[s.pal].c), s.hz, esc(s.title()), s.by, time_left(), p.gen + 1,
-            if full { "It is fully grown: play on for a better score." } else { "Survive the song and it grows." },
+        let tier = if self.cloud.signed_in() { self.cloud.meta.tier.min(4) } else { 0 };
+        let l = crate::weekly::LEAGUES[tier];
+        let ladder: String = crate::weekly::LEAGUES.iter().enumerate().map(|(i, l)| format!(r#"<span class="{}" title="{}"><b>{}</b>{}</span>"#, if i == tier { "on" } else if i < tier { "past" } else { "" }, l.0, l.1, l.0)).collect();
+        let news = self.league.last.as_ref().filter(|q| q.week + 1 == p.week).map_or(String::new(), |q| format!(r#"<p class="place">Last week: {} of {} in {}, for {} Overtones. {}</p>"#, crate::app::nth(q.place), q.of, crate::weekly::LEAGUES[q.tier].0, fmt(q.prize as f64), match q.now.cmp(&q.tier) { std::cmp::Ordering::Greater => format!("You moved up to {}.", crate::weekly::LEAGUES[q.now].0), std::cmp::Ordering::Less => format!("You moved down to {}.", crate::weekly::LEAGUES[q.now].0), _ => format!("You stay in {}.", crate::weekly::LEAGUES[q.now].0) }));
+        let prizes: String = crate::weekly::PRIZES.iter().map(|(who, by)| format!(r#"<dt>{who}</dt><dd class="num">{}</dd>"#, fmt(by[tier] as f64))).collect();
+        self.show(Sheet::Week, &format!(r#"<div class="hd"><h2>{} league</h2>{CLOSE}</div><div class="ladder" role="img" aria-label="League {} of 5">{ladder}</div>{news}<p><b style="color:{}">{} Hz · {}</b> by {}. {}.</p><canvas id="wkm" class="plant" role="img" aria-label="Your map for this week, growth {}"></canvas><p>Everyone here gets the same song, and plays it with their own shapes, notes and gear. Starlight, levels and tuning start from nothing. {}</p><div class="stats num"><div><b>{} of {}</b>growth</div><div><b>{}</b>best score</div><div><b>{}</b>seed</div></div><p><b>{}.</b> {}</p><div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="poster" data-i="0">Poster</button>{}</div>{}{}{}"#,
+            l.0, tier + 1, hex(PALETTES[s.pal].c), s.hz, esc(s.title()), s.by, time_left(), p.gen + 1,
+            if full { "Your map is fully grown: play on for a better score." } else { "Survive the song and your map grows, which makes every point worth more." },
             p.gen + 1, crate::organic::FULL + 1, if p.best > 0.0 { fmt(p.best) } else { "None yet".into() }, crate::weekly::tag(p.seed), t.name(), t.what(),
             if p.tries == 0 { "Play" } else { "Play again" },
             if p.tries > 0 { r#"<button class="btn alt" data-a="reseed">New seed<small>Starts at growth 1</small></button>"# } else { "" },
-            r#"<h3>Leaderboard</h3><div id="lead"><p>Looking up this week’s scores…</p></div>"#,
+            r#"<h3>Your group</h3><div id="lead"><p>Looking up this week’s scores…</p></div>"#,
+            format!(r#"<h3>Overtones by place</h3><dl class="facts">{prizes}</dl><p class="fine">Paid when the week ends, at midnight UTC on Sunday. The top tenth of a group moves up a league and the bottom tenth moves down. With fewer than 20 players, only first place moves. Sitting a week out costs nothing.</p>"#),
             if garden.is_empty() { String::new() } else { format!(r#"<h3>Your garden</h3><div class="garden">{cards}</div>"#) }));
         crate::board::load(p.week);
         Self::paint_soon(std::iter::once(("wkm".to_string(), p, false)).chain(garden.into_iter().enumerate().map(|(i, g)| (format!("gp{i}"), g, false))).collect());
@@ -421,24 +418,36 @@ impl App {
     pub fn show_board(&mut self, b: Option<crate::board::Board>) {
         let Some(at) = doc().get_element_by_id("lead") else { return };
         let Some(b) = b else { at.set_inner_html(r#"<p>The leaderboard is at <a href="https://gematria.monstrdev.com" target="_blank" rel="noopener">gematria.monstrdev.com</a>. If that is where you are, it cannot be reached right now.</p>"#); return };
-        let line = |r: &crate::board::Row, n: u32, i: usize| format!(r#"<li{}><button data-a="peek" data-i="{i}"><b class="num">{n}</b>{}<span>{}{}</span><small class="num">Growth {}</small><strong class="num">{}</strong></button></li>"#, if r.me { r#" class="me""# } else { "" }, if i < 3 { format!(r#"<canvas id="lb{i}"></canvas>"#) } else { String::new() }, esc(&r.name), if r.me { " (you)" } else { "" }, r.gen + 1, fmt(r.score));
-        let rows: String = b.rows.iter().take(20).enumerate().map(|(i, r)| line(r, i as u32 + 1, i)).collect();
-        // someone further down still sees where they stand
-        let mine = match (&b.mine, b.rank) { (Some(m), Some(n)) if n > 20 => format!(r#"<ol class="lead">{}</ol>"#, line(m, n, 99)), _ => String::new() };
+        if self.cloud.signed_in() && b.league.tier != self.cloud.meta.tier { self.cloud.set_tier(b.league.tier); self.league = b.league.clone(); return self.week_sheet() }
+        self.league = b.league.clone();
+        let line = |r: &crate::board::Row, n: Option<u32>, i: usize| format!(r#"<li{}><button data-a="peek" data-i="{i}"><b class="num">{}</b>{}<span>{}{}</span><small class="num">{}Growth {}</small><strong class="num">{}</strong></button></li>"#, if r.me { r#" class="me""# } else { "" }, n.map_or("\u{2013}".into(), |n| n.to_string()), if i < 3 { format!(r#"<canvas id="lb{i}"></canvas>"#) } else { String::new() }, esc(&r.name), if r.me { " (you)" } else { "" }, if r.out { "Not placed \u{b7} " } else { "" }, r.gen + 1, fmt(r.score));
+        let (up, down) = crate::weekly::moving(b.total);
+        let tier = b.league.tier.min(4);
+        let mut n = 0;
+        let mut rows = String::new();
+        for (i, r) in b.rows.iter().enumerate() {
+            if !r.out {
+                n += 1;
+                if n == up + 1 && tier < 4 && b.total > 1 { rows += &format!(r#"<li class="cut up">Up to {}</li>"#, crate::weekly::LEAGUES[tier + 1].0) }
+                if down > 0 && n == b.total - down + 1 && tier > 0 { rows += &format!(r#"<li class="cut down">Down to {}</li>"#, crate::weekly::LEAGUES[tier - 1].0) }
+            }
+            rows += &line(r, (!r.out).then_some(n), i);
+        }
+        let mine = match &b.mine { Some(m) if !b.rows.iter().any(|r| r.me) => format!(r#"<ol class="lead">{}</ol>"#, line(m, b.rank, 99)), _ => String::new() };
         at.set_inner_html(&format!(r#"{}{}"#,
-            if b.rows.is_empty() { "<p>No scores yet this week. Yours could be the first.</p>".into() } else { format!(r#"<p>{} {} so far. Tap anyone to see the map they grew.</p><ol class="lead">{rows}</ol>{mine}"#, fmt(b.total as f64), if b.total == 1 { "player" } else { "players" }) },
-            if self.cloud.signed_in() { format!(r#"<p>You play as <b>{}</b>. <button class="link" data-a="account">Your account</button></p>"#, esc(&self.cloud.meta.name)) } else { r#"<div class="row" style="margin-top:12px"><button class="btn alt" data-a="account">Sign in or create an account<small>To play for a place here</small></button></div>"#.into() }));
+            if b.rows.is_empty() { "<p>No scores yet this week. Yours could be the first.</p>".into() } else { format!(r#"<p>{} placed so far. Tap anyone to see the map they grew.</p><ol class="lead">{rows}</ol>{mine}"#, if b.total == 1 { "1 player".into() } else { format!("{} players", fmt(b.total as f64)) }) },
+            if self.cloud.signed_in() { format!(r#"<p>You play as <b>{}</b>. <button class="link" data-a="account">Your account</button></p>"#, esc(&self.cloud.meta.name)) } else { r#"<div class="row" style="margin-top:12px"><button class="btn alt" data-a="account">Sign in or create an account<small>To take a place in a league</small></button></div>"#.into() }));
         Self::paint_soon(b.rows.iter().take(3).enumerate().map(|(i, r)| (format!("lb{i}"), crate::weekly::Plant { week: b.week, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() }, false)).collect());
         self.board = Some(b);
     }
     /// Tell the player where the run they just finished puts them
     pub fn ranked(&mut self, b: Option<crate::board::Board>) {
         let Some(at) = doc().get_element_by_id("place") else { return };
-        at.set_text_content(Some(&match b.and_then(|b| Some((b.rank?, b.total))) {
-            Some((1, 1)) => "First on this week’s leaderboard.".into(),
-            Some((1, n)) => format!("You lead this week, out of {} players.", fmt(n as f64)),
-            Some((r, n)) => format!("You are number {} of {} this week.", fmt(r as f64), fmt(n as f64)),
-            None => "Your score is saved here, but the leaderboard could not be reached.".into(),
+        if let Some(b) = &b { self.league = b.league.clone() }
+        at.set_text_content(Some(&match b.map(|b| (b.rank, b.total, b.league.tier.min(4), b.mine.is_some_and(|m| m.out))) {
+            Some((_, _, t, true)) => format!("Your score is up in {}, without a place.", crate::weekly::LEAGUES[t].0),
+            Some((Some(r), n, t, _)) => format!("{} of {} in your {} group. Worth {} Overtones if it holds.", crate::app::nth(r), fmt(n as f64), crate::weekly::LEAGUES[t].0, crate::weekly::PRIZES[match r { 1..=3 => r as usize - 1, 4..=10 => 3, 11..=25 => 4, _ => 5 }].1[t]),
+            _ => "Your score is saved here, but the leaderboard could not be reached.".into(),
         }));
     }
     /// Another player's map
@@ -457,8 +466,8 @@ impl App {
         let p = self.sv.plant.clone();
         let grew = p.gen > gen;
         let line = if grew { let (a, b) = (crate::organic::stage(gen, crate::organic::Bonus::None), crate::organic::stage(gen + 1, crate::organic::Bonus::None)); let mut v = vec![]; if b.lanes > a.lanes { v.push("another ring of staff") } if b.gates > a.gates { v.push("a new gate") } if b.circles > a.circles { v.push("more circles") } if b.gifts > a.gifts { v.push("another gift") } format!("You held the tone, and your map grew: {}.", v.join(", ")) } else if win { "You held the tone on a fully grown map.".into() } else { "The tone was lost. Your map waits as it is.".to_string() };
-        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div>{}<div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="week">Leaderboard</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
-            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, match sent { Some(true) => r#"<p id="place" class="place" role="status">Finding your place…</p>"#, Some(false) => r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="account">Put this on the leaderboard<small>Takes a username and a tap</small></button></div>"#, None => "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
+        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{line}{}</p><canvas id="wkm" class="plant" role="img" aria-label="Your map"></canvas><div class="stats num"><div><b>{}</b>{}</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div>{}<div class="row"><button class="btn gold" data-a="playweek">{}</button><button class="btn alt" data-a="week">League</button><button class="btn alt" data-a="poster" data-i="0">Poster</button><button class="btn alt" data-a="home">Back to setlist</button></div>"#,
+            if win { "In perfect tune" } else { "So close" }, if self.sv.set.testing && !record { " Scores made at high speed are not kept." } else { "" }, fmt(score), if record { "new best score" } else { "score" }, match sent { Some(true) => r#"<p id="place" class="place" role="status">Finding your place…</p>"#, Some(false) => r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="account">Enter this in the league<small>Takes a username and a tap</small></button></div>"#, None => "" }, if grew { format!("Play growth {}", p.gen + 1) } else { "Try again".into() });
         self.show(Sheet::Results, &html);
         self.next = None;
         self.countdown = None;
@@ -505,7 +514,7 @@ impl App {
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>Account</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn alt" data-a="account">{}</button></div>
 {}
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>Starlight comes in every second a song plays: your map’s number times the song’s rank. Losing is part of it, and every song leaves you stronger.</li><li>Finish any song for 10 Overtones. They pay for draws in the Studio, where shapes combine: grey, green, blue, purple, then gold.</li><li>Levels belong to the circle, so a better shape plays at full level straight away.</li><li>A perfect form earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Write music in the Studio. As the chorus fills, each quarter of it sends one of your bars up the staff to fight, and a chorus sends them all at once, twice as strong. A new bar opens on maps 2, 3 and 4.</li><li>Tune Ophanim to send them more often and make them stronger.</li><li>The Foundry casts gear for Ophanim: eight musical markings, each doing what it means. The best piece of each is always worn.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Tap a shape to open it. Hold it to pick it up, then drag it to another circle, or let go and tap where it should go. Two shapes trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>Starlight comes in every second a song plays: your map’s number times the song’s rank. Losing is part of it, and every song leaves you stronger.</li><li>Finish any song for 10 Overtones. They pay for draws in the Studio, where shapes combine: grey, green, blue, purple, then gold.</li><li>Levels belong to the circle, so a better shape plays at full level straight away.</li><li>A better shape counts towards a recipe as the simpler ones it was made from. It breaks down by itself when a form needs it, or whenever you ask.</li><li>A perfect form earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Write music in the Studio. As the chorus fills, each quarter of it sends one of your bars up the staff to fight, and a chorus sends them all at once, twice as strong. A new bar opens on maps 2, 3 and 4.</li><li>Tune Ophanim to send them more often and make them stronger.</li><li>The Foundry casts gear for Ophanim: eight musical markings, each doing what it means. The best piece of each is always worn.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Tap a shape to open it. Hold it to pick it up, then drag it to another circle, or let go and tap where it should go. Two shapes trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if self.cloud.signed_in() { format!("You play as <b>{}</b>.", esc(&self.cloud.meta.name)) } else { "Progress is only on this device. An account keeps it safe and takes it anywhere.".into() }, if self.cloud.signed_in() { "Your account" } else { "Sign in or create an account" },
             if self.song.week { r#"<h3>Weekly challenge</h3><div class="row"><button class="btn alt" data-a="home">Leave the challenge</button></div>"#.to_string() } else { format!(r#"<h3>Rebirth</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>"#,
@@ -569,26 +578,16 @@ impl App {
                 self.save();
             },
             "move" => if let Some(Sheet::Slot(i)) = self.sheet { self.ask_move(i) },
-            "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.hire_sheet(i, true) },
-            "hire" => if let Some(Sheet::Hire { slot, swap }) = self.sheet {
+            "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.spare_sheet(i, true) },
+            "hire" => if let Some(Sheet::Hire { slot, .. }) = self.sheet {
                 let item = num("data-id") as Item;
-                if self.home.is_none() {
-                    if item as usize >= forms::ITEMS || (self.sv.lv[slot] == 0 && !self.sv.open(slot)) { return }
-                    self.sv.place(slot, item);
-                    self.level_flash(slot);
-                    self.bought();
-                    self.close();
-                    self.save();
-                    if self.sv.luck.pulls == 0 { self.toast("Five draws are waiting for you in the Studio.") }
-                    return;
-                }
-                let id = forms::shape(item);
-                if swap { if let Some(c) = &mut self.sv.crew[slot] { if c.id != id { *c = Tower::new(id, c.lvl) } } }
-                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower::new(id, 1)); self.sv.lv[slot] = 1 }
+                if item as usize >= forms::ITEMS || (self.sv.lv[slot] == 0 && !self.sv.open(slot)) { return }
+                self.sv.place(slot, item);
                 self.level_flash(slot);
                 self.bought();
                 self.close();
                 self.save();
+                if self.sv.luck.pulls == 0 && self.home.is_none() { self.toast("Five draws are waiting for you in the Studio.") }
             },
             "heart" => {
                 let q = heart_cost(self.sv.heart);
@@ -606,6 +605,7 @@ impl App {
                 // on to the next song along, so a new life starts somewhere new
                 let i = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song)).map_or(0, |i| (i + 1) % (self.sv.un + 1));
                 let first = self.songs[i].clone();
+                self.deed(crate::vault::Deed::Rebirth { to, pay: crate::save::REBIRTH_OT });
                 self.sv.reborn(to, first.pay);
                 self.reborn = true;
                 self.save();
@@ -620,6 +620,7 @@ impl App {
             "tab" => self.studio(num("data-i") as u8),
             "item" => self.item_sheet((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
             "combine" => self.combine((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
+            "split" => { let i = (num("data-i") as Item).min(forms::ITEMS as u8 - 1); if !forms::perfect(i) || sure("Tap again to break down a perfect form") { self.split(i) } }
             "best" => self.place_best(),
             "draw" => if self.tool == 1 { self.draw_notes(num("data-n") as u32) } else if self.tool == 2 { self.draw_gear(num("data-n") as u32) } else { self.draw_shapes(num("data-n") as u32) },
             "tool" => { self.tool = num("data-i").min(2) as u8; self.studio(3) }

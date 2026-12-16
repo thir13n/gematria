@@ -378,13 +378,16 @@ impl Art {
     /// A piece of gear in its ring
     pub fn piece(&self, g: &mut Gfx, p: crate::gear::Piece, z: f32) {
         let c = rgb(crate::gear::col(p));
-        g.glow(0.0, 0.0, z * 2.0, c, if crate::gear::gold(p) { 0.5 } else { 0.25 });
-        g.disc(0.0, 0.0, z * 1.05, INK);
-        g.stroke(Path::new().circ(0.0, 0.0, z), z * 0.12, c, 0.5);
+        g.glow(0.0, 0.0, z * 1.9, c, if crate::gear::gold(p) { 0.45 } else { 0.22 });
+        // solid, so nothing behind it shows through, with a dark edge to part it from the ring
+        g.disc(0.0, 0.0, z * 1.2, INK);
+        g.disc(0.0, 0.0, z, rgb(0x17122a));
+        g.stroke(Path::new().circ(0.0, 0.0, z), z * 0.1, c, 0.4);
         let (mut q, dots) = crate::glyph::mark(crate::gear::slot(p));
-        for v in q.subs.iter_mut().flatten() { *v = (v.0 * z * 0.66, v.1 * z * 0.66) }
-        g.stroke(&q, z * 0.13, c, 0.3);
-        for (x, y, r) in dots { g.disc(x * z * 0.66, y * z * 0.66, r * z * 0.9, c) }
+        for v in q.subs.iter_mut().flatten() { *v = (v.0 * z * 0.68, v.1 * z * 0.68) }
+        let bright = mix(c, Col::WHITE, 0.45);
+        g.stroke(&q, z * if crate::gear::slot(p) == crate::gear::CLEF { 0.11 } else { 0.15 }, bright, 0.15);
+        for (x, y, r) in dots { g.disc(x * z * 0.68, y * z * 0.68, r * z, bright) }
     }
     /// One of the player's notes on the march, in the colour of how far it has come, ringed by the strength it has left
     pub fn marcher(&self, g: &mut Gfx, n: crate::notes::Note, left: f32, t: f32) {

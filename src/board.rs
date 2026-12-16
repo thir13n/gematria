@@ -6,9 +6,10 @@ use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{RequestInit, Response};
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
-pub struct Row { pub name: String, pub seed: u32, pub gen: u32, pub score: f64, pub crew: Vec<u8>, pub me: bool }
+pub struct Row { pub name: String, pub seed: u32, pub gen: u32, pub score: f64, pub crew: Vec<u8>, pub me: bool, /// plays, but takes no place
+    #[serde(default)] pub out: bool }
 #[derive(Deserialize, Clone, Debug)]
-pub struct Board { pub week: u32, pub rows: Vec<Row>, pub total: u32, pub rank: Option<u32>, pub mine: Option<Row> }
+pub struct Board { pub week: u32, pub rows: Vec<Row>, pub total: u32, pub rank: Option<u32>, pub mine: Option<Row>, pub league: crate::vault::League }
 #[derive(Deserialize)]
 struct Begun { run: String }
 
@@ -44,7 +45,7 @@ pub fn begin(week: u32) {
     spawn_local(async move { if let Ok(b) = ask::<Begun>("start", serde_json::json!({ "week": week })).await { app(|a| a.run_id = Some((week, b.run))); } });
 }
 #[derive(Serialize, Clone)]
-pub struct Entry { pub week: u32, pub run: String, pub seed: u32, pub gen: u32, pub score: f64, pub crew: Vec<u8> }
+pub struct Entry { pub week: u32, pub run: String, pub seed: u32, pub gen: u32, pub score: f64, pub crew: Vec<u8>, pub tier: usize }
 pub async fn enter(e: &Entry) -> Result<Board, Oops> {
     // JSON has one kind of number, but the server insists on whole ones
     let mut v = serde_json::to_value(e).unwrap_or_default();

@@ -7,11 +7,12 @@ use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::forms;
 use crate::gear;
 use crate::notes;
-use crate::save::{Bag, Save, RANK_OT, SONG_OT, TRIAL_OT, WEEK_OT};
+use crate::save::{Bag, Save, RANK_OT, SONG_OT, TRIAL_OT};
 use crate::organic::{self, Bonus};
 use crate::weekly;
 use crate::board::{self, Board};
 use crate::cloud::Cloud;
+use crate::vault::{Deed, Ledger};
 use crate::sim::*;
 use crate::ui::{self, el, Sheet};
 use std::cell::RefCell;
@@ -88,7 +89,8 @@ pub struct App {
     pub step_no: u32, pub drag: Option<Drag>, pub moving: Option<usize>, pub pan: Option<Pan>, /// every finger down: id and place
     pub hands: Vec<(i32, f32, f32)>, slide: [(f32, f32); SLOTS], pub sc: f32, pub ox: f32, pub oy: f32, pub cam: Cam, pub weeks: Vec<Rc<Song>>, /// what was set aside to play the challenge
     pub home: Option<Bag>, /// the account, and the server's name for the challenge run under way, and the board last shown
-    pub cloud: Cloud, /// both boxes ticked, and where to go once they are
+    pub cloud: Cloud, /// what the server has yet to hear of, the league being played in, and the one this run was begun in
+    pub ledger: crate::vault::Ledger, pub league: crate::vault::League, tier: usize, /// both boxes ticked, and where to go once they are
     pub agreed: bool, pub going: &'static str,
     pub run_id: Option<(u32, String)>, pub board: Option<Board>, /// looking at a map from the leaderboard
     pub peeking: bool, /// the seed, age and twist of the map being played, if it grew from its song
@@ -109,6 +111,8 @@ pub fn now() -> f64 { window().performance().unwrap().now() / 1000.0 }
 pub fn hidden() -> bool { window().document().unwrap().hidden() }
 fn rnd() -> f32 { js_sys::Math::random() as f32 }
 fn ease(u: f32) -> f32 { 1.0 - (1.0 - u).powi(4) }
+/// 1st, 2nd, 3rd, 4th
+pub fn nth(n: u32) -> String { format!("{n}{}", match (n % 10, n % 100) { (_, 11..=13) => "th", (1, _) => "st", (2, _) => "nd", (3, _) => "rd", _ => "th" }) }
 /// A multiplier, with decimals only while they matter
 pub fn times(n: f64) -> String { if n < 100.0 { let s = format!("{n:.2}"); s.trim_end_matches('0').trim_end_matches('.').into() } else { fmt(n) } }
 pub fn fmt(n: f64) -> String {
@@ -131,7 +135,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, tool: 0, bar: 0, slot: 0, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -344,13 +348,16 @@ impl App {
         el::<HtmlElement>("hud").set_hidden(false);
         let _ = el::<HtmlElement>("title").class_list().add_1("out");
         // a challenge starts from nothing; anything else gets back what it set aside
-        if let Some(mut b) = self.home.take() { self.sv.swap(&mut b) }
+        if let Some(mut b) = self.home.take() { self.sv.swap(&mut b); self.sv.settle() }
+        // a challenge is played with the same collection, but starts from no starlight, levels or tuning
+        let (music, worn, clef) = (self.sv.music(), self.sv.worn(), self.sv.clef);
         let (mut base, mut pay) = (s.base, s.pay);
         let twist = weekly::twist(self.sv.plant.week);
         let gen = self.sv.plant.gen;
         if s.week {
             let r = weekly::rules(gen, twist);
-            (base, pay) = (r.0, r.1);
+            self.tier = if self.cloud.signed_in() { self.cloud.meta.tier.min(4) } else { 0 };
+            (base, pay) = (r.0 * weekly::LEAGUES[self.tier].2, r.1);
             let mut b = Save::fresh_bag(r.2);
             self.sv.swap(&mut b);
             self.home = Some(b);
@@ -363,10 +370,10 @@ impl App {
         self.plot = if s.week { Some((self.sv.plant.seed, gen, twist.bonus())) } else if s.file.is_some() { Some((organic::hash(&s.name) ^ self.sv.seed, (self.step_no * 2).min(organic::FULL), Bonus::None)) } else { None };
         self.run = None;
         self.resize();
-        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro, collect: !s.week });
+        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro, collect: true });
         run.auto_chorus = self.sv.set.chorus;
-        if !s.week { run.music = self.sv.music(); (run.worn, run.clef) = (self.sv.worn(), self.sv.clef) }
-        if s.week { run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
+        (run.music, run.worn, run.clef) = (music, worn, clef);
+        if s.week { run.steady = 0.0; run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
         self.run = Some(run);
         self.resize();
         self.credited = 0.0;
@@ -383,7 +390,7 @@ impl App {
         let mark = if is_trial(rank) { " trial" } else { "" };
         let second = format!("{} \u{b7} rank {rank}{mark}", s.title());
         self.banner(format!("{hz} {}", s.place).trim().into(), if self.gfx.can_write(&second) { second } else { format!("Rank {rank}{mark}") }, if is_trial(rank) { rgb(0xff4d7d) } else { rgb(self.palette().c) });
-        if s.week { self.banner("Weekly challenge".into(), format!("{} \u{b7} growth {}", s.title(), gen + 1), GOLD) }
+        if s.week { self.banner("Weekly challenge".into(), format!("{} \u{b7} growth {}", weekly::LEAGUES[self.tier].0, gen + 1), GOLD) }
         if std::mem::take(&mut self.reborn) {
             self.banner(format!("Map {}", self.sv.maps + 1), format!("Reborn: damage \u{d7}{}", times(self.sv.mult())), GOLD);
             let h = self.lay.heart;
@@ -446,14 +453,13 @@ impl App {
         let (Some(run), Some((seed, gen, _))) = (&self.run, self.plot) else { return };
         let win = !run.broken;
         let score = (run.score * weekly::worth(gen)).round() + if win { weekly::balance_bonus(gen, run.hp / run.max_hp) } else { 0.0 };
-        let shapes: Vec<u8> = self.sv.crew.iter().map(|c| c.map_or(0, |c| c.id as u8 + 1)).collect();
+        let shapes: Vec<u8> = self.sv.crew.iter().map(|c| c.map_or(0, |c| c.item + 10)).collect();
         let (sped, stood) = (self.sped, shapes.clone());
         let p = &mut self.sv.plant;
-        let (mut record, mut first) = (false, false);
+        let mut record = false;
         // the week may have turned, or a new seed been planted, while the song played
         if p.seed == seed {
             p.tries += 1;
-            if p.tries == 1 { self.sv.ot += WEEK_OT; first = true }
             record = !sped && score > p.best;
             if record { p.best = score }
             if record || p.crew.is_empty() || gen > p.shown { p.crew = shapes; p.shown = gen }
@@ -462,7 +468,7 @@ impl App {
         let sent = match self.run_id.take() {
             // every run counts, not only a best: one made before there was an account may have been better
             Some((week, run)) if !sped && score >= 1.0 => {
-                let e = board::Entry { week, run, seed, gen, score, crew: stood };
+                let e = board::Entry { week, run, seed, gen, score, crew: stood, tier: self.tier };
                 if self.cloud.signed_in() { board::finish(e); Some(true) } else { self.cloud.waiting = Some(e); Some(false) }
             }
             _ => None,
@@ -470,14 +476,13 @@ impl App {
         self.save();
         self.cloud_soon();
         self.week_results(win, score, record, gen, sent);
-        if first { self.toast(&format!("{WEEK_OT} Overtones for this week\u{2019}s challenge.")) }
     }
     fn finish(&mut self) {
         self.ended = true;
         self.playing = false;
         if self.song.week { return self.finish_week() }
         let Some(run) = &self.run else { return };
-        let (win, rank, earned) = (!run.broken, run.rank, run.earned);
+        let (win, rank, earned, lasted) = (!run.broken, run.rank, run.earned, run.clock.max(self.song.map.dur));
         let at = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song));
         let mut news = String::new();
         let was = self.sv.ready();
@@ -495,8 +500,10 @@ impl App {
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
         } else { r.cur = rank.saturating_sub(1).max(floor) }
+        // a file too short to be a song is no way to earn
+        if self.song.map.dur < 100.0 { ot = 0 } else { self.deed(Deed::Song { song: self.song.id.into(), rank, win, pay: ot }) }
         self.sv.ot += ot;
-        self.sv.rate = earned / run.clock.max(self.song.map.dur);
+        self.sv.rate = earned / lasted;
         self.save();
         let next = match (win, at) { // climb one song to its trial, then move along the setlist
             (true, Some(i)) if is_trial(rank) => self.songs[(i + 1) % (self.sv.un + 1)].clone(), _ => self.song.clone() };
@@ -527,8 +534,7 @@ impl App {
         let p = |i: usize| (self.lay.slots[i].0 as f32, self.lay.slots[i].1 as f32);
         let (pa, pb) = (p(a), p(b));
         let hand = from_at.unwrap_or(pa);
-        // in the main game a level belongs to its circle; in a challenge it goes with the shape
-        if self.home.is_some() { self.sv.crew.swap(a, b); self.sv.lv.swap(a, b) } else { self.sv.trade(a, b) }
+        self.sv.trade(a, b);
         self.pose.swap(a, b);
         self.slide[b] = (hand.0 - pb.0, hand.1 - pb.1);
         self.slide[a] = (pb.0 - pa.0, pb.1 - pa.1);
@@ -842,19 +848,19 @@ impl App {
             let mut p = Path::new();
             p.circ(0.0, 0.0, 148.0);
             g.stroke(&p, 9.0, INK.a(0.8), 0.0);
-            // what it wears, going round it
-            if self.home.is_none() {
+            if hp > 0.0 { let mut p = Path::new(); p.arc(0.0, 0.0, 148.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * hp.min(0.9999)); g.stroke(&p, 5.0, if hp > 0.4 { pc } else { BAD }, 0.7) }
+            // what it wears, going round in front of the ring
+            {
                 let worn = self.sv.worn();
                 let n = worn.iter().flatten().count();
                 for (k, w) in worn.iter().flatten().enumerate() {
                     let (s, x) = (k as f32 / n as f32 * TAU - FRAC_PI_2 + if calm { 0.0 } else { t * 0.12 }).sin_cos();
                     g.push();
                     g.translate(x * 148.0, s * 148.0);
-                    self.art.piece(g, *w, 21.0);
+                    self.art.piece(g, *w, 30.0);
                     g.pop();
                 }
             }
-            if hp > 0.0 { let mut p = Path::new(); p.arc(0.0, 0.0, 148.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * hp.min(0.9999)); g.stroke(&p, 5.0, if hp > 0.4 { pc } else { BAD }, 0.7) }
             g.pop();
         }
         // the malformed
