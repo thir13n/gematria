@@ -3,8 +3,10 @@
 //! `analysis` and `sim` are plain Rust and run anywhere, which is how the tests replay whole songs.
 //! Everything else talks to the browser and only builds for WebAssembly.
 pub mod analysis;
+pub mod forms;
 pub mod maps;
 pub mod organic;
+pub mod save;
 pub mod sim;
 pub mod sync;
 pub mod talents;
@@ -25,9 +27,13 @@ mod gate;
 #[cfg(target_arch = "wasm32")]
 mod gfx;
 #[cfg(target_arch = "wasm32")]
-mod poster;
+mod glyph;
 #[cfg(target_arch = "wasm32")]
-mod save;
+mod owner;
+#[cfg(target_arch = "wasm32")]
+mod studio;
+#[cfg(target_arch = "wasm32")]
+mod poster;
 #[cfg(target_arch = "wasm32")]
 mod ui;
 
@@ -49,7 +55,7 @@ mod entry {
                 "seek" => { a.audio.el.set_current_time(v * a.song.rate); a.est = v }
                 "gold" => a.sv.gold = v,
                 "open" => a.sv.un = v as usize,
-                "crew" => for (i, s) in Shape::ALL.iter().enumerate() { a.sv.crew[i] = Some(Tower::new(*s, [3, 12, 5, 24, 3, 2, 6, 4, 8][i] * v as u32)) },
+                "crew" => for (i, s) in Shape::ALL.iter().enumerate() { let t = Tower::new(*s, [3, 12, 5, 24, 3, 2, 6, 4, 8][i] * v as u32); a.sv.lv[i] = t.lvl; if a.home.is_none() { a.sv.own[t.item as usize] = 1 } a.sv.crew[i] = Some(t) },
                 "play" => { let s = a.songs[v as usize].clone(); a.play(s, None) }
                 "talents" => for c in a.sv.crew.iter_mut().flatten() { c.tal = [v as u8; 3] },
                 "gyro" => { a.sv.gyro = [v as u8; 3]; if let Some(r) = &mut a.run { r.gyro = a.sv.gyro } }

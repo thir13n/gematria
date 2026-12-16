@@ -11,6 +11,10 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 - **Towers** each play their own rhythm on the song's beat grid, and hit harder when their band is strong.
 - **Your own songs** are analysed in the browser (tempo, beats, key, energy) and never uploaded.
 
+## Shapes
+
+Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overtones pay for draws of five simple shapes. Shapes combine through grey, green, blue and purple into nine perfect forms, which are only ever made, never drawn. Each takes 80 to 85 grey shapes' worth. Levels belong to the circles on the map, not to the shapes. Starlight also comes in every second a song plays: the map's number times the rank. `tests/forms.rs` plays whole campaigns to keep the pace: plenty of losing, never stuck.
+
 ## Layout
 
 | Path | What it is |
@@ -29,6 +33,8 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 | `src/art.rs` | Sacred geometry, malformed notes, the Ophanim |
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
+| `src/forms.rs`, `src/glyph.rs`, `src/studio.rs` | What can be collected, how it combines and is drawn, and the Studio |
+| `src/owner.rs` | The owner's page: players, and Overtones for testing. The server decides who sees it |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
 | `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |
 | `static/` | Page, styles, fonts, music |

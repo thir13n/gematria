@@ -4,7 +4,8 @@ use crate::art::{blink, dashes, drift, Art, FoeLook, GyroLook, Palette, TowerLoo
 use crate::audio::{Audio, Cue};
 use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
-use crate::save::{Bag, Save};
+use crate::forms;
+use crate::save::{Bag, Save, RANK_OT, SONG_OT, TRIAL_OT, WEEK_OT};
 use crate::organic::{self, Bonus};
 use crate::weekly;
 use crate::board::{self, Board};
@@ -49,7 +50,7 @@ enum FxKind {
     Ring { x: f32, y: f32, r: f32, c: Col },
     Bloom { x: f32, y: f32, r: f32 },
     Vortex { x: f32, y: f32, r: f32 },
-    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, r: f32, big: bool },
+    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, r: f32, big: bool, c: Col },
     Beam { x: f32, y: f32, a: f32, l: f32, c: Col },
     Chain { x: f32, y: f32, to: Vec<(u32, f32, f32)>, c: Col },
 }
@@ -132,7 +133,6 @@ pub fn boot() -> Result<(), JsValue> {
         sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
-    ui::pressed("bAuto", a.sv.set.auto);
     ui::speed(a.sv.set.speed);
     ui::shown("bSpeed", a.sv.set.testing);
     ui::start_label(&a.sv);
@@ -360,7 +360,7 @@ impl App {
         self.plot = if s.week { Some((self.sv.plant.seed, gen, twist.bonus())) } else if s.file.is_some() { Some((organic::hash(&s.name) ^ self.sv.seed, (self.step_no * 2).min(organic::FULL), Bonus::None)) } else { None };
         self.run = None;
         self.resize();
-        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro });
+        let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro, collect: !s.week });
         run.auto_chorus = self.sv.set.chorus;
         if s.week { run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
         self.run = Some(run);
@@ -433,9 +433,11 @@ impl App {
         self.sv.gold += g;
         self.sv.total += g;
         let step = run.step;
-        if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } }
+        if self.sv.set.auto && step != self.last_buy && step % 8 == 0 { self.last_buy = step; for i in auto_buy(&mut self.sv.gold, &mut self.sv.crew) { self.level_flash(i) } self.level_up() }
         if if self.silent { self.est >= dur } else { self.audio.el.ended() || self.est >= dur + 0.3 } { self.finish() }
     }
+    /// Circles learn the levels their shapes have just gained
+    pub fn level_up(&mut self) { for (l, c) in self.sv.lv.iter_mut().zip(&self.sv.crew) { if let Some(c) = c { *l = c.lvl } } }
     fn finish_week(&mut self) {
         let (Some(run), Some((seed, gen, _))) = (&self.run, self.plot) else { return };
         let win = !run.broken;
@@ -443,10 +445,11 @@ impl App {
         let shapes: Vec<u8> = self.sv.crew.iter().map(|c| c.map_or(0, |c| c.id as u8 + 1)).collect();
         let (sped, stood) = (self.sped, shapes.clone());
         let p = &mut self.sv.plant;
-        let mut record = false;
+        let (mut record, mut first) = (false, false);
         // the week may have turned, or a new seed been planted, while the song played
         if p.seed == seed {
             p.tries += 1;
+            if p.tries == 1 { self.sv.ot += WEEK_OT; first = true }
             record = !sped && score > p.best;
             if record { p.best = score }
             if record || p.crew.is_empty() || gen > p.shown { p.crew = shapes; p.shown = gen }
@@ -463,6 +466,7 @@ impl App {
         self.save();
         self.cloud_soon();
         self.week_results(win, score, record, gen, sent);
+        if first { self.toast(&format!("{WEEK_OT} Overtones for this week\u{2019}s challenge.")) }
     }
     fn finish(&mut self) {
         self.ended = true;
@@ -475,7 +479,9 @@ impl App {
         let was = self.sv.ready();
         let floor = self.sv.first_rank();
         let r = self.sv.rank(self.song.id);
+        let mut ot = SONG_OT;
         if win {
+            if rank > r.best { ot += if is_trial(rank) { TRIAL_OT } else { RANK_OT } }
             r.best = r.best.max(rank);
             r.cur = rank + 1;
             if at == Some(self.sv.un) && self.sv.un + 1 < self.songs.len() { self.sv.un += 1; let n = format!("New stage open: {}.", self.songs[self.sv.un].title()); news = n }
@@ -484,18 +490,19 @@ impl App {
             self.sv.gold += self.bonus;
             self.sv.total += self.bonus;
         } else { r.cur = rank.saturating_sub(1).max(floor) }
+        self.sv.ot += ot;
         self.sv.rate = earned / run.clock.max(self.song.map.dur);
         self.save();
         let next = match (win, at) { // climb one song to its trial, then move along the setlist
             (true, Some(i)) if is_trial(rank) => self.songs[(i + 1) % (self.sv.un + 1)].clone(), _ => self.song.clone() };
-        self.results(win, next, &news);
+        self.results(win, next, &news, ot);
     }
     pub fn resume(&mut self) { self.paused = false; self.last = now(); if !self.silent && self.playing { self.audio.play() } }
     /// Timers that must also run while the tab is hidden
     pub fn chores(&mut self, dt: f64) {
         let t = now();
         if self.toast_off > 0.0 && t > self.toast_off { self.toast_off = 0.0; let _ = el::<HtmlElement>("toast").class_list().remove_1("on"); }
-        if self.hint_at.is_some_and(|h| t > h) { self.hint_at = None; self.toast("Tap a circle to draw your first shape, free.") }
+        if self.hint_at.is_some_and(|h| t > h) { self.hint_at = None; self.toast("Tap a circle to place your first shape.") }
         if let Some(c) = self.countdown {
             if !matches!(self.sheet, Some(Sheet::Results)) || !self.sv.set.next { self.countdown = None; self.put("cd", String::new()); return }
             let c = c - dt * (self.sv.set.speed as f64).sqrt();
@@ -515,7 +522,8 @@ impl App {
         let p = |i: usize| (self.lay.slots[i].0 as f32, self.lay.slots[i].1 as f32);
         let (pa, pb) = (p(a), p(b));
         let hand = from_at.unwrap_or(pa);
-        self.sv.crew.swap(a, b);
+        // in the main game a level belongs to its circle; in a challenge it goes with the shape
+        if self.home.is_some() { self.sv.crew.swap(a, b); self.sv.lv.swap(a, b) } else { self.sv.trade(a, b) }
         self.pose.swap(a, b);
         self.slide[b] = (hand.0 - pb.0, hand.1 - pb.1);
         self.slide[a] = (pb.0 - pa.0, pb.1 - pa.1);
@@ -533,7 +541,7 @@ impl App {
     fn ring(&mut self, x: f32, y: f32, r: f32, c: Col, d: f32) { self.fx.push(Fx { k: FxKind::Ring { x, y, r, c }, t: 0.0, d }) }
     pub fn level_flash(&mut self, i: usize) { self.pose[i].pop = 1.0; let (x, y) = self.lay.slots[i]; self.spark(x as f32, y as f32, rgb(0xffe27a), 6, 190.0) }
     fn banner(&mut self, a: String, b: String, c: Col) { self.cut = Some(Cut { k: CutKind::Banner(a, b, c), t: 0.0, d: 2.4 }) }
-    fn cue(&mut self, c: Cue, step: i64) { if self.sv.set.sfx > 0.0 && !hidden() { self.audio.cue(c, step) } }
+    pub fn cue(&mut self, c: Cue, step: i64) { if self.sv.set.sfx > 0.0 && !hidden() { self.audio.cue(c, step) } }
     fn events(&mut self) {
         let Some(run) = &mut self.run else { return };
         let (evs, step, kills) = (std::mem::take(&mut run.events), run.step, run.kills as i64);
@@ -550,21 +558,21 @@ impl App {
                     p.n += 1.0;
                     if k.attack == Attack::Pierce { p.to = a }
                     self.cue(Cue::Shot(shape), step);
-                    let c = rgb(k.col);
+                    let c = self.sv.crew[slot].map_or(rgb(k.col), |t| rgb(forms::look(t.item)));
                     let (k, d) = match k.attack {
                         Attack::Pull => (FxKind::Vortex { x, y, r: r as f32 }, 0.6),
                         Attack::Nova => (FxKind::Bloom { x, y, r: r as f32 }, 0.55),
                         Attack::Pierce => (FxKind::Beam { x, y, a, l: r as f32, c }, 0.28),
                         Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.34),
-                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, r: r as f32, big: matches!(k.attack, Attack::Splash | Attack::Heavy) }, 0.12),
+                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, r: r as f32, big: matches!(k.attack, Attack::Splash | Attack::Heavy), c }, 0.12),
                     };
                     // extra targets get their own shots; a beam that looks both ways gets its twin
-                    if let FxKind::Shot { big, .. } = k { for o in to.iter().skip(1) { self.fx.push(Fx { k: FxKind::Shot { x, y, foe: o.0, tx: o.1 as f32, ty: o.2 as f32, shape, r: r as f32, big }, t: 0.0, d }) } }
+                    if let FxKind::Shot { big, .. } = k { for o in to.iter().skip(1) { self.fx.push(Fx { k: FxKind::Shot { x, y, foe: o.0, tx: o.1 as f32, ty: o.2 as f32, shape, r: r as f32, big, c }, t: 0.0, d }) } }
                     if both { self.fx.push(Fx { k: FxKind::Beam { x, y, a: a + PI, l: r as f32, c }, t: 0.0, d }) }
                     self.fx.push(Fx { k, t: 0.0, d });
                 }
                 GameEvent::Hit { x, y, r, dmg, strong, attack, slot } => {
-                    let c = slot.and_then(|i| self.sv.crew[i]).map_or(Col::WHITE, |t| rgb(t.id.spec().col));
+                    let c = slot.and_then(|i| self.sv.crew[i]).map_or(Col::WHITE, |t| rgb(forms::look(t.item)));
                     if self.sparks.len() < 220 { self.spark(x as f32, y as f32, c, if attack == Attack::Splash { 2 } else { 3 }, 170.0) }
                     if attack == Attack::Splash && strong { self.shake = (self.shake + 0.06).min(1.0) }
                     if strong && rnd() < 0.35 { self.float(x as f32, (y - r) as f32, fmt(dmg.max(1.0)), rgb(0xffe27a), 22.0) }
@@ -723,7 +731,7 @@ impl App {
                 if !broken && !calm { let bars = (6.0 * lay.pace).round() as i32; for k in 0..bars { let d = (pos / (bars * 4) as f32 + k as f32 / bars as f32).fract(); let i = ((d * TRACK_N as f32) as usize).min(TRACK_N - 1); let (a, b) = (pt(p, i, -36.0), pt(p, i, 36.0)); g.seg(a.0, a.1, b.0, b.1, 3.6, pd.a(0.8 * (d * PI).sin()), 0.6) } }
             }
         }
-        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let k = c.id.spec(); let reach = lay.reach(i, &c) as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, rgb(k.col).a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, rgb(k.col)); g.pop() } }
+        if let Some(Sheet::Slot(i)) = self.sheet { if let Some(c) = self.sv.crew[i] { let col = rgb(forms::look(c.item)); let reach = lay.reach(i, &c) as f32; let (x, y) = lay.slots[i]; let g = &mut self.gfx; g.disc(x as f32, y as f32, reach, col.a(0.15)); g.push(); g.translate(x as f32, y as f32); dashes(g, reach, 48, 0.55, -t * 0.1, 4.0, col); g.pop() } }
 
         // places that act on passing notes: a fermata to linger under, an accent to rush past
         for m in &lay.marks {
@@ -773,15 +781,19 @@ impl App {
             g.scale(big, big);
             if let Some(k) = lay.gift(i) { gift(g, k, if calm { 0.0 } else { t }, beat) }
             if held { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, pd, true, 0.0) } else if let Some(c) = self.sv.crew[i] {
-                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
+                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { item: c.item, t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
                 let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
-                g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(c.id.spec().col), 0.0);
+                g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(forms::look(c.item)), 0.0);
                 g.seg(-hw, 82.0, hw, 82.0, 31.0, INK, 0.0);
                 g.text(&v, 0.0, 82.0, 24.0, Col::WHITE, None);
                 // a gold diamond: talent points waiting
                 if c.unspent() > 0 { let mut p = Path::new(); p.poly(4, 13.0 + 2.5 * beat, 0.0, hw + 30.0, 82.0); g.fill(&p, GOLD); g.stroke(&p, 3.0, INK, 0.0) }
-            } else { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, if afford { pd } else { rgb(0x9a93b5) }, afford, beat) }
+            } else {
+                let open = self.sv.lv[i] > 0;
+                self.art.seat(g, 74.0, if calm { 0.0 } else { t }, if afford || open { pd } else { rgb(0x9a93b5) }, afford || open, beat);
+                if open { let v = format!("Lv {}", self.sv.lv[i]); let hw = g.text_width(&v, 24.0) / 2.0 - 3.0; g.seg(-hw, 82.0, hw, 82.0, 31.0, INK, 0.0); g.text(&v, 0.0, 82.0, 24.0, Col::WHITE.a(0.75), None) }
+            }
             g.pop();
         }
         // where a carried or moving shape may land
@@ -865,10 +877,10 @@ impl App {
                     for i in 0..7 { for j in 0..=12 { let v = j as f32 / 12.0; let a = i as f32 / 7.0 * TAU + v * 1.5 + u * 2.2; let d = *r * (1.0 - u * 0.85) * (0.35 + 0.65 * v); let (px, py) = (*x + a.cos() * d, *y + a.sin() * d); if j == 0 { p.mv(px, py) } else { p.ln(px, py) }; } }
                     g.stroke(&p, 4.0, rgb(0x35e8ff).a((1.0 - u) * 0.9), 0.5);
                 }
-                FxKind::Shot { x, y, foe, tx, ty, shape, r, big } => {
+                FxKind::Shot { x, y, foe, tx, ty, shape, r, big, c } => {
                     (*tx, *ty) = find(*foe, *tx, *ty);
-                    self.art.shot(g, *shape, *x + (*tx - *x) * u, *y + (*ty - *y) * u, if *big { 26.0 } else { 17.0 }, f.t * 16.0);
-                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: if *shape == Shape::Merkaba { *r } else { 80.0 }, c: rgb(shape.spec().col) }, t: 0.0, d: 0.28 }) }
+                    self.art.shot(g, *shape, *c, *x + (*tx - *x) * u, *y + (*ty - *y) * u, if *big { 26.0 } else { 17.0 }, f.t * 16.0);
+                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: if *shape == Shape::Merkaba { *r } else { 80.0 }, c: *c }, t: 0.0, d: 0.28 }) }
                 }
                 FxKind::Beam { x, y, a, l, c } => { let (s0, s1) = ((u * 1.5 - 0.5).max(0.0) * *l, (u * 1.5).min(1.0) * *l); let (s, k) = a.sin_cos(); g.seg(*x + k * s0, *y + s * s0, *x + k * s1, *y + s * s1, 14.0 * (1.0 - u * 0.6), *c, 1.0) }
                 FxKind::Chain { x, y, to, c } => {
@@ -893,8 +905,8 @@ impl App {
         if let Some(d) = self.drag.as_ref().filter(|d| d.moved) { if let Some(c) = self.sv.crew[d.from] {
             let to = over.and_then(|o| o.1).map_or((d.x, d.y), |i| (lay.slots[i].0 as f32, lay.slots[i].1 as f32));
             let reach = lay.reach(over.and_then(|o| o.1).unwrap_or(d.from), &c) as f32;
-            g.push(); g.translate(to.0, to.1); g.disc(0.0, 0.0, reach, rgb(c.id.spec().col).a(0.12)); dashes(g, reach, 48, 0.55, 0.0, 4.0, rgb(c.id.spec().col)); g.pop();
-            g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
+            g.push(); g.translate(to.0, to.1); g.disc(0.0, 0.0, reach, rgb(forms::look(c.item)).a(0.12)); dashes(g, reach, 48, 0.55, 0.0, 4.0, rgb(forms::look(c.item))); g.pop();
+            g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { item: c.item, t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
         } }
         for f in &mut self.floats {
             f.l -= dt * 1.4;
@@ -970,9 +982,9 @@ impl App {
             g.push();
             g.translate(x + p.w / 2.0, y + p.h / 2.0);
             let m = p.w.min(p.h);
-            match p.shape {
+            match p.item {
                 None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0, look: if calm { (0.0, 0.0) } else { drift(t) }, lid: if calm { 0.0 } else { blink(t) } }),
-                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, s, 78.0, TowerLook { t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
+                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, forms::shape(s), 78.0, TowerLook { item: s, t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
             }
             g.pop();
             at.push((x, y));
@@ -998,6 +1010,9 @@ impl App {
         self.put("gv", fmt(self.sv.gold));
         self.put("hpv", format!("{hp}"));
         self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
+        let steady = self.run.as_ref().map_or(0.0, |r| r.steady);
+        self.put("gs", if steady > 0.0 { format!("+{}/s", fmt(steady)) } else { String::new() });
+        ui::dot("bStu", self.home.is_none() && (self.sv.ot >= forms::DRAW || self.sv.makeable()));
         self.put("w1", s);
         ui::shown("bReb", !self.song.week && self.sv.ready().is_some());
         self.refresh_prices();

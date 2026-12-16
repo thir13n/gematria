@@ -99,7 +99,7 @@ fn rz(a: f32) -> M3 { let (s, c) = a.sin_cos(); [[c, -s, 0.0], [s, c, 0.0], [0.0
 fn ap(m: &M3, x: f32, y: f32, z: f32) -> V3 { [0, 1, 2].map(|i| m[i][0] * x + m[i][1] * y + m[i][2] * z) }
 
 #[derive(Clone, Copy)]
-pub struct TowerLook { pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32, /// ranks in each talent branch
+pub struct TowerLook { pub item: crate::forms::Item, pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32, /// ranks in each talent branch
     pub tal: [u8; 3] }
 pub struct FoeLook { pub kind: FoeKind, pub id: u32, pub slow: bool, pub flash: f32, pub t: f32, pub pulse: f32, pub calm: bool }
 #[derive(Clone, Copy)]
@@ -197,7 +197,7 @@ impl Art {
     }
 
     pub fn tower(&self, g: &mut Gfx, s: Shape, r: f32, o: TowerLook) {
-        let c = rgb(s.spec().col);
+        let c = rgb(crate::forms::look(o.item));
         let (h, t) = (o.hit, o.t);
         g.push();
         g.glow(0.0, 0.0, r * (1.6 + 0.6 * h), c, 0.16 + 0.4 * h);
@@ -205,6 +205,20 @@ impl Art {
         g.disc(0.0, 0.0, r * 1.02, INK.a(0.84));
         let z = r * (1.0 + 0.16 * h + 0.035 * o.pulse);
         let solid = |pts: &[V3], ed: &[(usize, usize)], r: f32, a: f32, b: f32, flip: f32| { let m = mul(rx(b), ry(a)); let q: Vec<V3> = pts.iter().map(|p| ap(&m, p[0], p[1], p[2])).collect(); let mut p = Path::new(); for &(i, j) in ed { p.mv(q[i][0] * r, q[i][1] * r * flip).ln(q[j][0] * r, q[j][1] * r * flip); } p };
+        if !crate::forms::perfect(o.item) {
+            // still on its way to a perfect form: one plain figure, in the colour of how far it has come
+            let n = crate::forms::tier(o.item) as f32;
+            g.stroke(Path::new().circ(0.0, 0.0, r), 1.6 + 0.4 * n, c.a(0.5), 0.2 + 0.1 * n);
+            let turn = if s == Shape::Circle || s == Shape::Tree { 0.0 } else { o.spin * 0.26 };
+            let (sn, cs) = turn.sin_cos();
+            let mut p = crate::glyph::glyph(o.item);
+            for q in p.subs.iter_mut().flatten() { *q = ((q.0 * cs - q.1 * sn) * z * 0.92, (q.0 * sn + q.1 * cs) * z * 0.92) }
+            g.stroke(&p, 4.2, c, 0.35 + 0.12 * n + 0.4 * h);
+            if h > 0.05 { g.stroke(Path::new().circ(0.0, 0.0, r * (1.0 + 0.5 * (1.0 - h))), 2.5, c.a(h * 0.7), 0.4) }
+            if crate::forms::plus(o.item) { let (x, y, w) = (r * 0.78, -r * 0.78, r * 0.17); g.disc(x, y, w * 1.75, INK); g.seg(x - w, y, x + w, y, 5.0, c, 0.3); g.seg(x, y - w, x, y + w, 5.0, c, 0.3) }
+            g.pop();
+            return;
+        }
         match s {
             Shape::Merkaba => {
                 const TET: [V3; 4] = [[0.0, -1.0, 0.0], [0.943, 0.333, 0.0], [-0.471, 0.333, 0.816], [-0.471, 0.333, -0.816]];
@@ -252,6 +266,7 @@ impl Art {
                 self.put(g, Fig::Metatron, z * 1.02, o.spin * 0.1, 1.4, c.a(0.8), 0.2);
                 g.stroke(&solid(&cube, &edges, z * 0.62, o.spin * 0.35 + t * 0.3, 0.6, 1.0), 3.8, rgb(0xff8af0), 0.8);
             }
+            _ => {}
         }
         // talents: three arcs outside the figure, each lit a third at a time
         if o.tal != [0; 3] { for (i, k) in o.tal.iter().enumerate() { for j in 0..3 {
@@ -361,10 +376,11 @@ impl Art {
         g.pop();
     }
     /// Each tower throws its own small shape
-    pub fn shot(&self, g: &mut Gfx, s: Shape, x: f32, y: f32, z: f32, rot: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn shot(&self, g: &mut Gfx, s: Shape, c: Col, x: f32, y: f32, z: f32, rot: f32) {
         let mut p = Path::new();
-        match s { Shape::Merkaba => { p.poly(3, z, rot, x, y).poly(3, z, rot + PI, x, y); } Shape::Spiral => { p.poly(5, z * 0.8, rot, x, y); } Shape::Dodeca => { p.poly(5, z * 1.1, rot, x, y).poly(5, z * 0.6, rot + PI, x, y); } Shape::Tree => { p.circ(x, y, z * 0.6).circ(x, y, z * 0.25); } _ => { p.poly(6, z * 0.8, rot, x, y); } }
-        g.stroke(&p, 4.0, rgb(s.spec().col), 0.9);
+        match s { Shape::Merkaba => { p.poly(3, z, rot, x, y).poly(3, z, rot + PI, x, y); } Shape::Spiral => { p.poly(5, z * 0.8, rot, x, y); } Shape::Dodeca => { p.poly(5, z * 1.1, rot, x, y).poly(5, z * 0.6, rot + PI, x, y); } Shape::Tree => { p.circ(x, y, z * 0.6).circ(x, y, z * 0.25); } Shape::Circle => { p.circ(x, y, z * 0.6); } Shape::Triangle => { p.poly(3, z, rot, x, y); } Shape::Square => { p.poly(4, z * 0.8, rot, x, y); } Shape::Pentagon => { p.poly(5, z * 0.8, rot, x, y); } _ => { p.poly(6, z * 0.8, rot, x, y); } }
+        g.stroke(&p, 4.0, c, 0.9);
     }
 
     // ---- the Ophanim: wheels within wheels, each turning on a pivot set in the one outside it, round a single eye ----

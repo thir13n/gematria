@@ -32,6 +32,12 @@ pub enum Shape {
     Torus,
     Dodeca,
     Tree,
+    // the simple ones
+    Circle,
+    Line,
+    Triangle,
+    Square,
+    Pentagon,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Attack { Splash, Shot, Pierce, Chain, Nova, /// drags everything in range back down the staff
@@ -41,7 +47,7 @@ pub struct ShapeSpec { pub name: &'static str, pub sub: &'static str, pub band: 
 impl Shape {
     pub const ALL: [Shape; 9] = [Shape::Merkaba, Shape::Spiral, Shape::Vesica, Shape::Sri, Shape::Flower, Shape::Metatron, Shape::Torus, Shape::Dodeca, Shape::Tree];
     pub fn spec(self) -> &'static ShapeSpec {
-        const S: [ShapeSpec; 9] = [
+        const S: [ShapeSpec; 14] = [
             ShapeSpec { name: "Merkaba", sub: "Two spinning tetrahedra", band: 0, range: 250.0, dmg: 8.6, attack: Attack::Splash, col: 0xffb52e, rhythm: "Every beat", what: "Splash around the target" },
             ShapeSpec { name: "Golden Spiral", sub: "Seeds at the golden angle", band: 1, range: 290.0, dmg: 6.2, attack: Attack::Shot, col: 0xf6ff5c, rhythm: "Every half beat", what: "Fast single shots" },
             ShapeSpec { name: "Vesica Piscis", sub: "Two circles, one eye", band: 1, range: 370.0, dmg: 18.0, attack: Attack::Pierce, col: 0x4fb4ff, rhythm: "Every 2 beats", what: "Beam that pierces the whole line" },
@@ -51,6 +57,11 @@ impl Shape {
             ShapeSpec { name: "Torus", sub: "A ring that breathes itself in", band: 0, range: 265.0, dmg: 13.0, attack: Attack::Pull, col: 0x35e8ff, rhythm: "Third beat of the bar", what: "Hits everything near and drags it back" },
             ShapeSpec { name: "Dodecahedron", sub: "Twelve pentagons, the fifth solid", band: 2, range: 350.0, dmg: 30.0, attack: Attack::Heavy, col: 0xff9e7a, rhythm: "Beats 2 and 4", what: "Heavy blow to the toughest note in range" },
             ShapeSpec { name: "Tree of Life", sub: "Ten spheres, twenty-two paths", band: 1, range: 375.0, dmg: 9.0, attack: Attack::Shot, col: 0xb9ff6a, rhythm: "Every 2 beats", what: "Strengthens the shapes around it" },
+            ShapeSpec { name: "Circle", sub: "One line with no end", band: 1, range: 285.0, dmg: 15.0, attack: Attack::Shot, col: 0xd8d2ec, rhythm: "Every beat", what: "Steady single shots" },
+            ShapeSpec { name: "Line", sub: "The shortest way between two points", band: 2, range: 330.0, dmg: 14.0, attack: Attack::Pierce, col: 0xd8d2ec, rhythm: "Every 2 beats", what: "Pierces a row of notes" },
+            ShapeSpec { name: "Triangle", sub: "The first shape that holds", band: 0, range: 265.0, dmg: 33.0, attack: Attack::Splash, col: 0xd8d2ec, rhythm: "Beats 2 and 4", what: "Slow, heavy hits" },
+            ShapeSpec { name: "Square", sub: "Four equal sides, going nowhere", band: 0, range: 275.0, dmg: 20.0, attack: Attack::Shot, col: 0xd8d2ec, rhythm: "Every 2 beats", what: "Slows whatever it hits" },
+            ShapeSpec { name: "Pentagon", sub: "The golden ratio, five times over", band: 1, range: 290.0, dmg: 24.0, attack: Attack::Heavy, col: 0xd8d2ec, rhythm: "Every 2 beats", what: "Hits the toughest note, and big ones harder" },
         ];
         &S[self as usize]
     }
@@ -65,6 +76,10 @@ impl Shape {
             Shape::Torus => s % 16 == 8,
             Shape::Dodeca => s % 8 == 4,
             Shape::Tree => s % 8 == 2,
+            Shape::Circle => s % 4 == 0,
+            Shape::Line | Shape::Square => s % 8 == 0,
+            Shape::Triangle => s % 8 == 4,
+            Shape::Pentagon => s % 8 == 6,
             Shape::Metatron => e > 0.62 || if e > 0.3 { s % 2 == 0 } else { s % 4 == 0 },
         }
     }
@@ -109,10 +124,16 @@ pub fn purse(rank: u32) -> f64 { 1.45f64.powi(rank as i32 - 1) * if is_trial(ran
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Tower { pub id: Shape, pub lvl: u32, /// ranks taken in each talent branch, 0 to 3
-    #[serde(default)] pub tal: [u8; 3] }
+    #[serde(default)] pub tal: [u8; 3], /// which form of it this is
+    #[serde(default = "whole")] pub item: crate::forms::Item }
+fn whole() -> crate::forms::Item { u8::MAX }
 impl Tower {
-    pub fn new(id: Shape, lvl: u32) -> Self { Self { id, lvl, tal: [0; 3] } }
-    pub fn points(&self) -> u32 { (self.lvl / crate::talents::LEVELS_PER_POINT).min(9) }
+    pub fn new(id: Shape, lvl: u32) -> Self { Self { id, lvl, tal: [0; 3], item: crate::forms::gold_of(id) } }
+    pub fn of(item: crate::forms::Item, lvl: u32) -> Self { Self { id: crate::forms::shape(item), lvl, tal: [0; 3], item } }
+    /// Strength beside a perfect form of the same level
+    pub fn power(&self) -> f64 { if crate::forms::perfect(self.item) { 1.0 } else { crate::forms::power(self.item) } }
+    pub fn might(&self) -> f64 { lvl_dmg(self.lvl) * self.power() }
+    pub fn points(&self) -> u32 { if !crate::forms::perfect(self.item) { return 0 } (self.lvl / crate::talents::LEVELS_PER_POINT).min(9) }
     pub fn unspent(&self) -> u32 { self.points().saturating_sub(self.tal.iter().map(|t| *t as u32).sum()) }
     fn rank(&self, b: usize) -> usize { self.tal[b].min(3) as usize }
     /// How far this shape sees
@@ -126,7 +147,7 @@ impl Tower {
     }
     /// How far a Tree of Life lends its strength
     pub fn lends_to(&self) -> f64 { if self.rank(1) == 3 { f64::MAX } else { self.reach() } }
-    pub fn lends(&self) -> f64 { aura(self.lvl) + [0.0, 0.1, 0.2, 0.35][self.rank(0)] }
+    pub fn lends(&self) -> f64 { (aura(self.lvl) + [0.0, 0.1, 0.2, 0.35][self.rank(0)]) * self.power() }
 }
 pub type Crew = [Option<Tower>; SLOTS];
 
@@ -365,11 +386,21 @@ pub enum GameEvent {
     Kill { x: f64, y: f64, kind: FoeKind, pay: f64 },
     Leak, Broken, Chorus, Wave(usize),
 }
-pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32, pub gyro: [u8; 3] }
+pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u32, pub base: f64, pub pay: f64, pub mult: f64, pub heart: u32, pub gyro: [u8; 3], /// the main game, where shapes are collected; a challenge hands everyone perfect ones
+    pub collect: bool }
+/// Damage in the main game is shown this many times larger, so that a grey Circle still does something
+pub const SHOWN: f64 = 64.0;
+/// How strong a collection the notes at a rank are made for, beside a full set of perfect forms
+/// On later maps this eases for a while, because the first few perfect forms take longest to come.
+pub fn expected(rank: u32) -> f64 { 0.3 * 1.08f64.powi(rank as i32 - 1).min(3.3) * 1.02f64.powi((rank as i32 - 17).max(0)) / [1.0, 1.0, 3.0, 5.0, 8.0, 10.0][crate::maps::step(rank).min(5) as usize] }
+/// Within a map the ranks climb steadily to the trial, so there is always a next one just out of reach
+fn climb_in(rank: u32) -> f64 { 1.8f64.powi(((rank - 1) % crate::maps::STEP) as i32) / if is_trial(rank) { 12.0 } else { 1.0 } }
 pub struct Run {
     /// how much tougher each wave is than the one before, 1 outside challenges; and points scored
     pub climb: f64, pub score: f64, pub quick_chorus: bool,
-    pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, hp_k: f64, pay_k: f64,
+    pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, /// damage as shown
+    big: f64, /// starlight a second that comes in whatever happens, and how much of `earned` was that
+    pub steady: f64, hp_k: f64, pay_k: f64,
     pub hp: f64, pub max_hp: f64, pub foes: Vec<Foe>, hits: Vec<Hit>, /// seconds and beats into the song, as heard
     pub t: f64, pub bi: usize, pub pos: f64,
     /// Fast-forward. The song keeps its pace; the stage lives `speed` seconds and beats to each one heard,
@@ -382,7 +413,8 @@ pub struct Run {
 impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
-        Self { climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank), lay: c.layout, pay_k: c.pay * purse(c.rank),
+        let big = if c.collect { SHOWN } else { 1.0 };
+        Self { big, steady: if c.collect { crate::forms::steady(crate::maps::step(c.rank) + 1, c.rank) } else { 0.0 }, climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank) * if c.collect { SHOWN * expected(c.rank) * climb_in(c.rank) } else { 1.0 }, lay: c.layout, pay_k: c.pay * purse(c.rank) * if c.collect { 0.5 } else { 1.0 },
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
@@ -420,7 +452,7 @@ impl Run {
         (w.map_or(p, |i| { let w = &self.plan.waves[i]; let from = w.from as f64; from + ((p - from) * self.speed as f64).rem_euclid((w.to - w.from) as f64) }), w)
     }
     /// Run on to `t` seconds into the song
-    pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0 / self.speed as f64, t - self.t); self.t += dt; self.tick(crew, dt * self.speed as f64) } }
+    pub fn advance(&mut self, crew: &Crew, t: f64) { while self.t < t - 1e-6 { let dt = f64::min(1.0 / 60.0 / self.speed as f64, t - self.t); self.t += dt; self.earned += self.steady * dt; self.tick(crew, dt * self.speed as f64) } }
     fn tick(&mut self, crew: &Crew, dt: f64) {
         self.clock += dt;
         let p = self.beat_at(self.t);
@@ -494,7 +526,7 @@ impl Run {
             let mut near: Vec<usize> = (0..self.foes.len()).filter(|&j| { let f = &self.foes[j]; !f.dead && f.d > 0.005 && (f.x - sx).powi(2) + (f.y - sy).powi(2) < reach * reach }).collect();
             if near.is_empty() { continue }
             near.sort_by(|&a, &b| self.foes[b].d.total_cmp(&self.foes[a].d));
-            let d = k.dmg * lvl_dmg(c.lvl) * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force;
+            let d = k.dmg * self.big * c.might() * self.mult * (1.0 + blessing(crew, &self.lay, i)) * (0.75 + 0.6 * self.band(k.band)) * if self.chorus > 0 { 2.0 } else { 1.0 } * force;
             self.shots[i] += 1;
             let shot = self.shots[i];
             let now = self.clock;
@@ -576,7 +608,17 @@ impl Run {
                     hit(&target, 1.0, HOP);
                     if c.rank(1) > 0 { for f in &self.foes { if !f.dead && f.id != target.id && gap(f, &target) < 120.0 { hit(f, [0.0, 0.3, 0.5, 0.8][c.rank(1)], HOP + 0.05) } } }
                 }
-                Shape::Tree => hit(&target, 1.0, HOP),
+                Shape::Tree | Shape::Circle | Shape::Triangle | Shape::Pentagon => hit(&target, 1.0, HOP),
+                Shape::Square => { hit(&target, 1.0, HOP); let f = &mut self.foes[pick]; f.slow = f.slow.max(1.1); f.drag = f.drag.min(0.6) }
+                Shape::Line => {
+                    r = reach * 1.2;
+                    let (cy, cx) = (target.y - sy).atan2(target.x - sx).sin_cos();
+                    for f in self.foes.iter().filter(|f| !f.dead) {
+                        let (dx, dy) = (f.x - sx, f.y - sy);
+                        let al = dx * cx + dy * cy;
+                        if al > 0.0 && al < r && (dx * cy - dy * cx).abs() < 26.0 + f.kind.spec().r * 0.5 { hit(f, 1.0, 0.05 + al / 2600.0) }
+                    }
+                }
             }
             self.hits.append(&mut new);
             self.emit(GameEvent::Fire { slot: i, shape: c.id, to, r, both });
@@ -593,6 +635,7 @@ impl Run {
             match c.id {
                 Shape::Merkaba if c.rank(2) > 0 => { if c.rank(2) == 3 && f.slow > 0.0 { d *= 1.4 } f.slow = f.slow.max([0.0, 0.5, 0.9, 1.2][c.rank(2)]) }
                 Shape::Metatron => charge = [0.0, 0.12, 0.22, 0.35][c.rank(2)],
+                Shape::Pentagon if matches!(f.kind, FoeKind::Flat | FoeKind::Cacophony) => d *= 1.5,
                 Shape::Torus => d *= 1.0 + f.d * [0.0, 0.8, 1.6, 2.8][c.rank(2)],
                 Shape::Dodeca => {
                     if matches!(f.kind, FoeKind::Flat | FoeKind::Cacophony) { d *= [1.0, 1.4, 1.9, 2.6][c.rank(2)] }
@@ -646,8 +689,8 @@ impl Run {
         for _ in 0..out {
             if self.broken { break }
             self.next_id += 1;
-            let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
-            let power = 48.0 * lvl_dmg(top) * self.mult * [1.0, 1.8, 3.2, 5.8][self.gyro[1].min(3) as usize];
+            let top = best(crew);
+            let power = 48.0 * self.big * top * self.mult * [1.0, 1.8, 3.2, 5.8][self.gyro[1].min(3) as usize];
             // towards whichever track is in most trouble, then the others in turn
             let n = self.lay.tracks.len();
             let worst = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)).map_or(0, |f| f.track);
@@ -699,14 +742,16 @@ impl Run {
         if g > 0 {
             self.fill(g as f64 * 1.5);
             if !self.broken { self.score += g as f64 * 4.0 }
-            let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
+            let top = best(crew);
             if let Some(f) = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)) {
-                self.hits.push(Hit { t: self.clock + 0.06, foe: f.id, d: g as f64 * 4.0 * self.mult * lvl_dmg(top) * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });
+                self.hits.push(Hit { t: self.clock + 0.06, foe: f.id, d: g as f64 * 4.0 * self.big * self.mult * top * 0.6, band: -2, slot: None, attack: Attack::Tap, by: None });
             }
         }
         g
     }
 }
+/// The strongest shape standing, which sets how hard taps and perfect notes land
+fn best(crew: &Crew) -> f64 { crew.iter().flatten().map(|c| c.might()).fold(0.0, f64::max).max(if crew.iter().flatten().next().is_none() { 1.0 } else { 0.0 }) }
 /// Spend on the cheapest level again and again; returns the slots that went up.
 pub fn auto_buy(gold: &mut f64, crew: &mut Crew) -> Vec<usize> {
     let mut out = vec![];

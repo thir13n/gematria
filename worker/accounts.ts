@@ -8,7 +8,11 @@ const DAY = 86_400_000;
 const STAY = 180 * DAY;
 export type Person = { id: string; name: string };
 /** A save as the game sees it: `mine` if this device wrote it, `heard` the last of this device's saves to arrive */
-export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null; google: boolean };
+export type State = Person & { rev: number; mine: boolean; heard: number; at: number; save: string | null; google: boolean; owner: boolean };
+/** What the owner sees of each player: how far they are, never how they sign in */
+export type Player = { name: string; made: number; at: number; map: number; rank: number; perfect: number; draws: number };
+/** Saves from before shapes were collected have no list of them */
+const collects = (save: string | null) => save !== null && save.includes('"own":[');
 
 export class Accounts extends DurableObject {
   sql = this.ctx.storage.sql;
@@ -25,6 +29,8 @@ export class Accounts extends DurableObject {
       CREATE TABLE IF NOT EXISTS saves (person TEXT PRIMARY KEY, rev INTEGER NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL, save TEXT);
       CREATE TABLE IF NOT EXISTS agreed (person TEXT, version TEXT, at INTEGER NOT NULL, PRIMARY KEY (person, version)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS links (google TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS owner (person TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS before (person TEXT PRIMARY KEY, at INTEGER NOT NULL, save TEXT);
       CREATE TABLE IF NOT EXISTS heard (person TEXT, device TEXT, n INTEGER NOT NULL, PRIMARY KEY (person, device)) WITHOUT ROWID;`);
   }
   /** At most `most` of one kind of request from one place in `span` ms; kept in memory only */
@@ -105,7 +111,7 @@ export class Accounts extends DurableObject {
     return true;
   }
   remove(person: string) {
-    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
+    for (const t of ["keys", "stays", "saves", "heard", "links", "agreed", "owner", "before"]) this.sql.exec(`DELETE FROM ${t} WHERE person = ?`, person);
     this.sql.exec("DELETE FROM people WHERE id = ?", person);
   }
 
@@ -114,13 +120,33 @@ export class Accounts extends DurableObject {
     if (!p) return null;
     const s = this.one<{ rev: number; device: string; at: number; save: string | null }>("SELECT rev, device, at, save FROM saves WHERE person = ?", person);
     const n = this.one<{ n: number }>("SELECT n FROM heard WHERE person = ? AND device = ?", person, device)?.n ?? 0;
-    return { id: person, name: p.name, rev: s?.rev ?? 0, mine: s?.device === device, heard: n, at: s?.at ?? 0, save: s?.save ?? null, google: !!this.one("SELECT google FROM links WHERE person = ?", person) };
+    return { id: person, name: p.name, rev: s?.rev ?? 0, mine: s?.device === device, heard: n, at: s?.at ?? 0, save: s?.save ?? null, google: !!this.one("SELECT google FROM links WHERE person = ?", person), owner: this.owns(person) };
+  }
+  /** The account the game belongs to. Claimed once by name, and only by an account older than the claim could be guessed; held by id from then on. */
+  claim(name: string, before: number) {
+    if (!name || this.one("SELECT person FROM owner")) return;
+    const p = this.one<{ id: string }>("SELECT id FROM people WHERE fold = ? AND at < ?", fold(name), before);
+    if (p) this.sql.exec("INSERT INTO owner VALUES (?)", p.id);
+  }
+  owns(person: string) { return !!this.one("SELECT person FROM owner WHERE person = ?", person) }
+  players(most = 200): { count: number; players: Player[] } {
+    const rows = this.sql.exec<{ name: string; made: number; at: number | null; save: string | null }>("SELECT p.name, p.at AS made, s.at, s.save FROM people p LEFT JOIN saves s ON s.person = p.id ORDER BY COALESCE(s.at, p.at) DESC LIMIT ?", most).toArray();
+    const num = (v: unknown) => Number.isFinite(v) ? Number(v) : 0;
+    return { count: this.one<{ n: number }>("SELECT COUNT(*) AS n FROM people")!.n, players: rows.map((r) => {
+      let s: Record<string, any> = {};
+      try { s = JSON.parse(r.save ?? "{}") ?? {} } catch { /* shown as new */ }
+      const own = Array.isArray(s.own) ? s.own : [];
+      return { name: r.name, made: r.made, at: r.at ?? 0, map: num(s.maps) + 1, rank: Math.max(0, ...Object.values(s.ranks ?? {}).map((k: any) => num(k?.best))), perfect: own.slice(43).filter((n: unknown) => num(n) > 0).length, draws: num(s.luck?.pulls) };
+    }) };
   }
   /** Keep a save, unless another device has saved since the one this grew from. Returns the new revision, or 0. */
   keep(person: string, device: string, n: number, base: number, save: string | null) {
-    const s = this.one<{ rev: number; device: string }>("SELECT rev, device FROM saves WHERE person = ?", person);
+    const s = this.one<{ rev: number; device: string; at: number; save: string | null }>("SELECT rev, device, at, save FROM saves WHERE person = ?", person);
     const rev = s?.rev ?? 0;
     if (s && rev !== base && s.device !== device) return 0;
+    // a page left open since before shapes were collected must not undo a newer save; and the first newer one keeps the old aside
+    if (s && save !== null && collects(s.save) && !collects(save)) return 0;
+    if (s?.save && !collects(s.save) && collects(save)) this.sql.exec("INSERT OR IGNORE INTO before VALUES (?, ?, ?)", person, s.at, s.save);
     this.sql.exec("INSERT INTO saves VALUES (?, ?, ?, ?, ?) ON CONFLICT (person) DO UPDATE SET rev = excluded.rev, device = excluded.device, at = excluded.at, save = excluded.save", person, rev + 1, device, Date.now(), save);
     this.sql.exec("INSERT INTO heard VALUES (?, ?, ?) ON CONFLICT (person, device) DO UPDATE SET n = excluded.n", person, device, n);
     return rev + 1;

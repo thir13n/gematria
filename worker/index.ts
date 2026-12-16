@@ -9,7 +9,7 @@ import { fold, wrong } from "./names";
 import { ALGS, claimed, digest, made, random, signed, site } from "./passkey";
 export { Accounts, Board };
 
-interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts>; /** empty until there is one, which hides the button */ GOOGLE_CLIENT?: string; /** only for the tests */ GOOGLE_CERTS?: string }
+interface Env { BOARD: DurableObjectNamespace<Board>; ACCOUNTS: DurableObjectNamespace<Accounts>; /** empty until there is one, which hides the button */ GOOGLE_CLIENT?: string; /** the username that runs the game, and the moment it must have existed by */ OWNER?: string; OWNER_BEFORE?: string; /** only for the tests */ GOOGLE_CERTS?: string }
 
 // In the order the weeks run: seconds long, and the most a first-growth run could score, with a little to spare.
 // tests/stages.rs checks these against the game.
@@ -57,6 +57,7 @@ export default {
     const token = req.headers.get("cookie")?.split(/;\s*/).find((c) => c.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
     const pass = token ? await digest("stay:" + token) : null;
     const me: Person | null = pass ? await all.who(pass) : null;
+    if (me && (path === "/api/state" || path === "/api/owner")) await all.claim(env.OWNER ?? "", Number(env.OWNER_BEFORE ?? 0));
     const now = weekOf(Date.now());
     const board = (w: number) => env.BOARD.get(env.BOARD.idFromName(`week-${w}`));
     const device = typeof m.device === "string" && /^[\w-]{8,40}$/.test(m.device) ? m.device : "none";
@@ -65,6 +66,7 @@ export default {
     const enter = async (person: string, more: Record<string, unknown> = {}) => {
       const t = random(32);
       await all.stay(await digest("stay:" + t), person);
+      await all.claim(env.OWNER ?? "", Number(env.OWNER_BEFORE ?? 0));
       return say({ ...(await all.state(person, device)) as State, ...more }, 200, stayFor(t, 180 * 86_400));
     };
     const creation = async (id: string, name: string) => {
@@ -140,9 +142,15 @@ export default {
         return say({ ok: true }, 200, stayFor("", 0));
       }
       // ---- for someone signed in ----
-      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": {
+      case "/api/state": case "/api/save": case "/api/erase": case "/api/add": case "/api/added": case "/api/code": case "/api/name": case "/api/delete": case "/api/google-off": case "/api/agree": case "/api/owner": case "/api/grant": {
         if (!me) return no("You have been signed out. Sign in to keep saving.", 401);
         switch (path) {
+          // the owner's page: who plays, and Overtones for testing with
+          case "/api/owner": case "/api/grant": {
+            if (!await all.owns(me.id)) return no("This page is for the owner.", 403);
+            if (path === "/api/owner") return say(await all.players());
+            return int(m.n, 1, 100_000) ? say({ ok: true }) : no("bad amount");
+          }
           case "/api/state": return say(await all.state(me.id, device));
           case "/api/save": {
             if (!int(m.n, 0, Number.MAX_SAFE_INTEGER) || !int(m.base, 0, Number.MAX_SAFE_INTEGER) || !m.save || typeof m.save !== "object") return no("bad save");

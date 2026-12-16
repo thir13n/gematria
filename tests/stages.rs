@@ -8,7 +8,7 @@ fn maps() -> HashMap<String, BeatMap> { serde_json::from_str(include_str!("../as
 fn map_of(id: &str, wide: bool) -> Rc<Layout> { maps::build([0, 1, 2, 3, 4, 5, 9, 7, 8][SONGS.iter().position(|s| *s == id).unwrap()], wide, 0) }
 fn crew(lvl: u32) -> Crew { let mut c: Crew = [None; SLOTS]; for i in 0..SLOTS { c[i] = Some(Tower::new(Shape::ALL[i % 9], lvl + (i % 9) as u32)) } c }
 fn play(map: &BeatMap, lay: Rc<Layout>, crew: &Crew, step: f64) -> Run {
-    let mut r = Run::new(RunConfig { map: Rc::new(map.clone()), layout: lay, rank: 3, base: 4.0, pay: 2.0, mult: 1.2, heart: 3, gyro: [0; 3] });
+    let mut r = Run::new(RunConfig { map: Rc::new(map.clone()), layout: lay, rank: 3, base: 4.0, pay: 2.0, mult: 1.2, heart: 3, gyro: [0; 3], collect: false });
     let mut t = 0.0;
     while t < map.dur { r.advance(crew, t); r.events.clear(); t += step }
     r
@@ -72,7 +72,7 @@ fn ease() { for step in 0..=maps::TOP {
     let d: Vec<f64> = (0..maps::COUNT).map(|i| [false, true].iter().map(|w| {
         // try the shapes in every rotation, so no map is judged on one arrangement; divide out the current setting
         let lay = maps::build(i, *w, step);
-        (0..9).map(|k| { let mut c = c; c.rotate_left(k); let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 5000.0 / lay.ease, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] }); r.max_hp = 1e9; r.hp = 1e9; let mut t = 0.0; while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 } r.dealt.iter().sum::<f64>() }).sum::<f64>()
+        (0..9).map(|k| { let mut c = c; c.rotate_left(k); let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 5000.0 / lay.ease, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3], collect: false }); r.max_hp = 1e9; r.hp = 1e9; let mut t = 0.0; while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 } r.dealt.iter().sum::<f64>() }).sum::<f64>()
     }).sum::<f64>()).collect();
     let mean = d.iter().sum::<f64>() / d.len() as f64;
     println!("{:?}", d.iter().map(|v| (v / mean * 100.0).round() / 100.0).collect::<Vec<_>>());
@@ -106,7 +106,7 @@ fn fast_forward_multiplies_the_waves_and_keeps_the_song() {
     for id in SONGS {
         let m = &maps()[id];
         let go = |speed: u32, crew: &Crew, jump: bool| {
-            let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of(id, false), rank: 1, base: 1.0, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3] });
+            let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of(id, false), rank: 1, base: 1.0, pay: 1.0, mult: 1.0, heart: 1, gyro: [0; 3], collect: false });
             let mut t = 0.0;
             while t < m.dur { if jump { r.pace([1, 2, 4, 8][(t / 7.0) as usize % 4]) } else { r.pace(speed) } r.advance(crew, t); r.events.clear(); t += 1.0 / 60.0 }
             r
@@ -133,7 +133,7 @@ fn solo() {
             let mut c: Crew = [None; SLOTS];
             c[i] = Some(Tower::new(s, 10));
             let m = &maps()[id];
-            let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 9999, gyro: [0; 3] });
+            let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: lay.clone(), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 9999, gyro: [0; 3], collect: false });
             r.hp = 1e9;
             let mut t = 0.0;
             while t < m.dur { r.advance(&c, t); r.events.clear(); t += 0.5 }
@@ -151,7 +151,7 @@ fn alone(t: Tower, gyro: [u8; 3]) -> f64 {
         let mut c: Crew = [None; SLOTS];
         c[i] = Some(t);
         let m = &maps()[id];
-        let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 1, gyro });
+        let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 1, gyro, collect: false });
         r.max_hp = 1e9;
         r.hp = 1e9;
         let mut t = 0.0;
@@ -175,7 +175,7 @@ fn branches() {
 #[test]
 fn perfect_notes_only_come_from_a_tuned_Ophanim() {
     let m = &maps()["dreaming"];
-    let go = |gyro: [u8; 3]| { let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 2.0, pay: 1.0, mult: 1.0, heart: 1, gyro }); let mut seen = 0; let mut t = 0.0; while t < m.dur { r.advance(&crew(3), t); seen += r.events.iter().filter(|e| matches!(e, GameEvent::Perfect)).count(); r.events.clear(); t += 0.1 } (seen, r.by_gyro) };
+    let go = |gyro: [u8; 3]| { let mut r = Run::new(RunConfig { map: Rc::new(m.clone()), layout: map_of("dreaming", false), rank: 1, base: 2.0, pay: 1.0, mult: 1.0, heart: 1, gyro, collect: false }); let mut seen = 0; let mut t = 0.0; while t < m.dur { r.advance(&crew(3), t); seen += r.events.iter().filter(|e| matches!(e, GameEvent::Perfect)).count(); r.events.clear(); t += 0.1 } (seen, r.by_gyro) };
     assert_eq!(go([0, 3, 3]).0, 0);
     let (one, all) = (go([1, 0, 0]), go([3, 3, 3]));
     assert!(one.0 > 3 && one.1 > 0.0, "{one:?}");

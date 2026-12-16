@@ -1,5 +1,6 @@
 // Tries the server's accounts, saves and leaderboard, honest and otherwise, against a running copy:
 //   npx wrangler dev --port 8799 --local      then      node tests/server.mjs http://localhost:8799
+// For the owner's part, give it --var OWNER:owner_test --var OWNER_BEFORE:9e15
 // For the Google part, give wrangler: --var GOOGLE_CLIENT:test-client --var GOOGLE_CERTS:http://127.0.0.1:8798/certs
 import { webcrypto as crypto, createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -81,7 +82,7 @@ for (const [what, m] of [['no save', { n: 1, base: 1 }], ['text', { n: 1, base: 
 is('too big', (await a.post('save', { device: a.device, n: 9, base: 4, save: { x: 'y'.repeat(61_000) } })).status, 413);
 is('apart', await st(b), [0, false, 0, null]);
 r = await a.post('erase', { device: a.device }); is('erased', [r.rev, await st(a)], [5, [5, true, 0, null]]);
-const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
+const g = new Player(); for (const p of ['state', 'save', 'erase', 'add', 'added', 'code', 'name', 'delete', 'finish', 'google-add', 'google-off', 'agree', 'owner', 'grant']) is(`guest: ${p}`, (await g.post(p, { device: g.device, name: N('Ada') })).status, 401);
 g.cookie = '__Host-gematria=' + enc(crypto.getRandomValues(new Uint8Array(32))); is('made-up cookie', (await g.post('state')).status, 401);
 // ---- who may ask ----
 is('another site', (await a.post('state', {}, { origin: 'https://evil.example' })).status, 403); is('no site', (await a.post('state', {}, { origin: '' })).status, 403);
@@ -115,6 +116,22 @@ if ((await new Player().post('google')).client === 'test-client') {
   await go(d, 'google-add'); await d.post('delete', { name: N('Dot') }); is('google: gone with the account', (await go(out(), 'google-in')).status, 404);
   certs.close();
 } else console.log('(no Google client: skipping that part)');
+// ---- collecting, and the owner ----
+{
+  const own = Array(52).fill(0); own[0] = 1; own[43] = 2; const p = new Player(); await p.join(N('Cat')); const old = { gold: 5, maps: 3 }, fresh = { gold: 1, maps: 1, own, ranks: { space: { cur: 4, best: 7 } }, luck: { pulls: 12 } };
+  r = await p.post('save', { device: p.device, n: 1, base: 0, save: old }); r = await p.post('save', { device: p.device, n: 2, base: r.rev, save: fresh }); is('collect: a newer save', r.rev, 2);
+  is('collect: an old page cannot undo it', (await p.post('save', { device: p.device, n: 3, base: 2, save: old })).status, 409);
+  is('owner: not just anyone', [(await p.post('owner')).status, (await p.post('grant', { n: 100 })).status, (await p.post('state')).owner], [403, 403, false]);
+  const o = new Player(); const j = await o.join('owner_test');
+  if (j.status === 200) {
+    is('owner: known by name', [(await o.post('state')).owner, (await o.post('grant', { n: 100 })).ok, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, true, 400, 400]);
+    const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,draws,made,map,name,perfect,rank');
+    await o.post('name', { name: N('Olive') }); is('owner: by id, whatever the name', (await o.post('state')).owner, true);
+    const x = new Player(); await x.join('owner_test'); is('owner: the name alone is not enough', (await x.post('state')).owner, false);
+    await x.post('delete', { name: 'owner_test' }); await o.post('delete', { name: N('Olive') });
+  } else is('owner: test account', j.status, 200);
+  await p.post('delete', { name: N('Cat') });
+}
 // ---- guessing ----
 const q = new Player(), t = []; for (let i = 0; i < 12; i++) t.push((await q.post('recover', { name: N('Bea'), code: 'x' + i })).status); is('guesses stop', [t.filter(s => s === 403).length, t.at(-1)], [10, 429]);
 const f = new Player(), u = []; for (let i = 0; i < 95; i++) u.push((await f.post('board')).status); is('floods stop', [u[0], u.at(-1)], [200, 429]);

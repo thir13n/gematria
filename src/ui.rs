@@ -1,6 +1,7 @@
 //! Menus, the timeline and input.
 use crate::app::{app, fmt, times, Drag, Pan, hidden, mmss, now, own_song, window, App, Song, BAND_COL};
 use crate::art::{build, PALETTES};
+use crate::forms::{self, Item, GOLD};
 use crate::save::{Save, Settings};
 use crate::sim::*;
 use crate::talents::{branches, gyro_cost, Branch, GYRO};
@@ -9,9 +10,9 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Reveal, Owner }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
-    pub shape: Option<Shape>, pub lvl: u32, pub tal: [u8; 3] }
+    pub item: Option<Item>, pub lvl: u32, pub tal: [u8; 3] }
 
 // ---- small DOM helpers ----
 pub fn doc() -> Document { window().document().unwrap() }
@@ -24,7 +25,7 @@ pub fn loading(t: Option<&str>) { el::<HtmlElement>("load").set_hidden(t.is_none
 pub fn start_label(s: &Save) { text("start", if s.hired() > 0 { "Resume the tone" } else { "Spin it up" }) }
 pub fn zoomed(on: bool) { let b: Element = el("bZoom"); if b.class_list().contains("in") != on { let _ = b.class_list().toggle_with_force("in", on); let _ = b.set_attribute("aria-label", if on { "Show the whole map" } else { "Zoom in" }); } }
 pub fn shown(id: &str, on: bool) { let b: HtmlElement = el(id); if b.hidden() == on { b.set_hidden(!on) } }
-pub fn pressed(id: &str, on: bool) { let _ = el::<Element>(id).set_attribute("aria-pressed", if on { "true" } else { "false" }); }
+pub fn dot(id: &str, on: bool) { let b: Element = el(id); if b.class_list().contains("dot") != on { let _ = b.class_list().toggle_with_force("dot", on); } }
 pub fn speed(v: u32) { text("spd", &format!("{v}×")); let b: Element = el("bSpeed"); let _ = b.set_attribute("aria-label", &format!("Game speed {v} times. Tap to change")); let _ = b.class_list().toggle_with_force("fast", v > 1); }
 pub fn replay(id: &str, class: &str) { let e: HtmlElement = el(id); let _ = e.class_list().remove_1(class); let _ = e.offset_width(); let _ = e.class_list().add_1(class); }
 pub fn chorus(fill: f64, full: bool, on: bool) {
@@ -38,7 +39,7 @@ pub async fn sleep(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(p).await;
 }
 /// The shapes of a plant's best run. Circles open in a fixed order, so they still fit once it has grown.
-fn shapes_of(p: &crate::weekly::Plant) -> Vec<Option<Shape>> { p.crew.iter().map(|k| (*k > 0).then(|| Shape::ALL[(*k as usize - 1) % 9])).collect() }
+fn shapes_of(p: &crate::weekly::Plant) -> Vec<Option<Item>> { p.crew.iter().map(|k| (*k > 0).then(|| GOLD + (*k - 1) % 9)).collect() }
 fn time_left() -> String { let h = (crate::weekly::left(js_sys::Date::now()) / 3_600_000.0).ceil() as u32; if h >= 48 { format!("{} days left", h / 24) } else { format!("{h} hours left") } }
 fn week_date(w: u32) -> String { let d = js_sys::Date::new(&((w as f64 * 7.0 + 4.0) * 86_400_000.0).into()); let m = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.get_utc_month() as usize]; format!("{} {m} {}", d.get_utc_date(), d.get_utc_full_year()) }
 pub fn esc(s: &str) -> String { s.chars().map(|c| if "&<>\"'".contains(c) { format!("&#{};", c as u32) } else { c.to_string() }).collect() }
@@ -83,6 +84,23 @@ pub fn timeline(bars: &[(f32, usize)], bosses: &[f64], at: f64) {
     }
     x.set_fill_style_str("#fff");
     x.fill_rect(at * w - 1.0, 0.0, 2.0, h);
+}
+/// A shape's figure in its own colour, on a small canvas that never moves
+fn still(c: &HtmlCanvasElement, i: Item) {
+    let (w, h, d) = fit_canvas(c);
+    let x = ctx2d(c);
+    let _ = x.scale(d, d);
+    let (cx, cy, r) = (w / 2.0, h / 2.0, w.min(h) * 0.42);
+    let col = hex(forms::col(i));
+    x.begin_path();
+    for s in crate::glyph::glyph(i).subs { for (k, (a, b)) in s.iter().enumerate() { let (a, b) = (cx + *a as f64 * r, cy + *b as f64 * r); if k == 0 { x.move_to(a, b) } else { x.line_to(a, b) } } }
+    x.set_line_join("round");
+    x.set_line_cap("round");
+    x.set_stroke_style_str(&col);
+    x.set_shadow_color(&col);
+    x.set_shadow_blur(r * 0.16 * d);
+    x.set_line_width((r * 0.055).clamp(1.2, 3.2) * if forms::simple(i) { 1.25 } else { 1.0 });
+    x.stroke();
 }
 fn thumb(c: &HtmlCanvasElement, s: &Song) {
     let (w, h, d) = fit_canvas(c);
@@ -129,17 +147,21 @@ impl App {
     pub fn show(&mut self, s: Sheet, html: &str) {
         let e: HtmlElement = el("sheet");
         self.sheet = Some(s);
+        let _ = e.class_list().toggle_with_force("skip", self.sv.set.calm);
+        let _ = e.class_list().remove_1("made");
         e.set_inner_html(html);
         self.ports.clear();
         let q = e.query_selector_all("canvas[data-p]").unwrap();
         for i in 0..q.length() {
             let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into();
             let (w, h, _) = fit_canvas(&c);
-            let shape = c.get_attribute("data-p").and_then(|p| p.parse::<usize>().ok()).map(|i| Shape::ALL[i]);
+            let item = c.get_attribute("data-p").and_then(|p| p.parse::<Item>().ok());
             let lvl = c.get_attribute("data-l").and_then(|l| l.parse().ok()).unwrap_or(0);
             let tal = match s { Sheet::Slot(i) => self.sv.crew[i].map_or([0; 3], |c| c.tal), _ => [0; 3] };
-            self.ports.push(Port { tal, ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, shape, lvl });
+            self.ports.push(Port { tal, ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, item, lvl });
         }
+        let q = e.query_selector_all("canvas[data-g]").unwrap();
+        for i in 0..q.length() { let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into(); if let Some(i) = c.get_attribute("data-g").and_then(|g| g.parse().ok()) { still(&c, i) } }
         let _ = e.class_list().add_1("on");
         let _ = el::<Element>("veil").class_list().add_1("on");
         let _ = el::<Element>("hud").set_attribute("inert", "");
@@ -160,6 +182,9 @@ impl App {
         if was == Sheet::Poster && self.peeking { self.peeking = false; return self.week_sheet() }
         if was == Sheet::Account && !self.wiped { let from = self.account_from(); if from == Some(Sheet::Week) || (self.ended && self.song.week) { return self.week_sheet() } if self.ended { return self.home_song() } }
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
+        // the Studio, opened from the results, does the same
+        if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
+        if was == Sheet::Owner { if self.ended { return self.home_song() } if self.paused { self.resume() } }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
         if matches!(was, Sheet::Pause | Sheet::Rebirth | Sheet::Week | Sheet::Poster | Sheet::Account) && self.paused { self.resume() }
@@ -172,8 +197,8 @@ impl App {
         self.texts.remove("sd");
         self.texts.remove("tal");
         let gift = self.lay.gift(i).map_or(String::new(), |g| format!(r#"<p class="gift" style="--g:{}"><b>{}</b> {}.</p>"#, hex(crate::poster::gift_col(g)), g.name(), g.what()));
-        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="move">Move<small>Or hold it on the stage</small></button><button class="btn alt" data-a="swap">Swap shape<small>Keeps level, not talents</small></button></div>"#,
-            k.name, c.id as usize, c.lvl, k.sub, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band]));
+        self.show(Sheet::Slot(i), &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<div class="pf"><canvas data-p="{}" data-l="{}"></canvas><div><p>{}. {}.</p><dl><dt>Plays</dt><dd>{}</dd><dt>Level</dt><dd id="sl" class="num"></dd><dt>Damage</dt><dd id="sd" class="num"></dd><dt>Strong on</dt><dd>{} and {}</dd></dl></div></div><div class="row" id="ub"></div><div id="tal"></div><div class="row" style="margin-top:14px"><button class="btn alt" data-a="move">Move<small>Or hold it on the stage</small></button><button class="btn alt" data-a="swap">Swap shape<small>The circle keeps its level</small></button><button class="btn alt" data-a="auto" id="bAuto" aria-pressed="{}">Auto-level<small>{}</small></button></div>"#,
+            forms::title(c.item), c.item, c.lvl, if forms::perfect(c.item) || forms::simple(c.item) { k.sub.to_string() } else { format!("On its way to the {}", k.name) }, k.what, k.rhythm, BANDS[k.band], ["Flats", "Discords", "Sharps"][k.band], self.sv.set.auto, if self.sv.set.auto { "On for every circle" } else { "Off" }));
         self.refresh_prices();
     }
     /// Replace a block of buttons only when it has changed, keeping the keyboard where it was
@@ -194,18 +219,20 @@ impl App {
                 let m = max_n(c.lvl, gold);
                 self.put("sl", format!("{}{}", c.lvl, if c.lvl % 10 == 9 { " (next level: \u{d7}1.6)" } else { "" }));
                 let lent = blessing(&self.sv.crew, &self.lay, i);
-                let note = if c.id == Shape::Tree { format!(", lends +{:.0}%", aura(c.lvl) * 100.0) } else if lent > 0.0 { format!(" (+{:.0}% from a Tree)", lent * 100.0) } else { String::new() };
-                self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * lvl_dmg(c.lvl) * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
+                let note = if c.id == Shape::Tree { format!(", lends +{:.0}%", c.lends() * 100.0) } else if lent > 0.0 { format!(" (+{:.0}% from a Tree)", lent * 100.0) } else { String::new() };
+                self.put("sd", format!("{} a hit{note}", fmt((c.id.spec().dmg * c.might() * if self.home.is_some() { 1.0 } else { SHOWN } * self.sv.mult() * (1.0 + blessing(&self.sv.crew, &self.lay, i))).round())));
                 let b = |n: u32, t: String| { let q = cost_n(c.lvl, n.max(1)); format!(r#"<button class="btn gold" data-a="up" data-n="{n}" {}>{t}<small class="num">{STAR}{}</small></button>"#, if n < 1 || q > gold { "disabled" } else { "" }, fmt(q)) };
+                if !forms::perfect(c.item) { self.fill("tal", format!(r#"<button class="lnk" data-a="item" data-i="{}">See what {} can become</button>"#, c.item, forms::title(c.item))) } else {
                 let free = c.unspent();
                 let head = if c.points() == 0 { format!("First point at level {}", crate::talents::LEVELS_PER_POINT) } else if free > 0 { format!("{free} point{} to spend", if free == 1 { "" } else { "s" }) } else if c.points() == 9 { "All points spent".into() } else { format!("Next point at level {}", (c.points() + 1) * crate::talents::LEVELS_PER_POINT) };
                 let reset = if c.tal == [0; 3] { "" } else { r#"<button class="lnk" data-a="reset">Reset talents, free</button>"# };
                 self.fill("tal", format!(r#"<div class="th"><h3>Talents</h3><span{}>{head}</span></div>{}{reset}"#, if free > 0 { " class=\"hot\"" } else { "" }, branch_cards(branches(c.id), c.tal, |_| free > 0, "1 point", |_| None)));
+                }
                 let html = b(1, "+1 level".into()) + &b(10, "+10".into()) + &b(m, if m > 1 { format!("Max +{m}") } else { "Max".into() });
                 self.fill("ub", html);
             }
             Some(Sheet::Hire { swap, .. }) => {
-                let ok = swap || self.sv.gold >= hire_cost(self.sv.hired());
+                let ok = swap || self.open_at(self.sheet) || self.sv.gold >= hire_cost(self.sv.hired());
                 let q = doc().query_selector_all("#sheet .who").unwrap();
                 for i in 0..q.length() { let _ = q.item(i).unwrap().unchecked_into::<Element>().toggle_attribute_with_force("disabled", !ok); }
             }
@@ -219,11 +246,29 @@ impl App {
             _ => {}
         }
     }
-    fn hire_sheet(&mut self, slot: usize, swap: bool) {
+    /// The circle this sheet is about is already open
+    fn open_at(&self, s: Option<Sheet>) -> bool { matches!(s, Some(Sheet::Hire { slot, .. }) if self.sv.lv[slot] > 0) }
+    /// Choose which of the shapes to spare goes on a circle
+    fn spare_sheet(&mut self, slot: usize, swap: bool) {
+        let open = self.sv.lv[slot] > 0;
         let c = hire_cost(self.sv.hired());
-        let cards: String = Shape::ALL.iter().enumerate().map(|(i, s)| { let k = s.spec(); format!(r#"<button class="who" data-a="hire" data-id="{i}"><canvas data-p="{i}"></canvas><b>{}</b><em>{}</em>{}. Strong on {}.</button>"#, k.name, k.rhythm, k.what, BANDS[k.band]) }).collect();
+        let busy = self.sv.busy();
+        let mut have: Vec<Item> = (0..forms::ITEMS as u8).filter(|i| self.sv.own[*i as usize] > busy[*i as usize]).collect();
+        have.sort_by(|a, b| forms::power(*b).total_cmp(&forms::power(*a)));
+        let cards: String = have.iter().map(|i| { let k = forms::shape(*i).spec(); format!(r#"<button class="who" data-a="hire" data-id="{i}" style="--k:{}">{}<b>{}</b><em>{}</em>{}. Strong on {}.</button>"#, hex(forms::col(*i)), crate::studio::pic(*i), forms::title(*i), k.rhythm, k.what, BANDS[k.band]) }).collect();
+        let note = if open { format!("This circle is at level {}. Whatever stands here plays at it.", self.sv.lv[slot]) } else if c > 0.0 { format!(r#"Opening this circle costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each one costs more than the last."#, fmt(c)) } else { "Your first circle is free.".into() };
+        let gift = self.gift_line(slot);
+        let none = if have.is_empty() { r#"<p style="margin-top:12px">Every shape you own is already on the map. Draw more in the Studio, or move one here: hold it, then tap this circle.</p><div class="row" style="margin-top:12px"><button class="btn gold" data-a="studio" data-i="1">Open the Studio</button></div>"# } else { "" };
+        self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<p>{note}</p>{none}<div class="crew">{cards}</div>"#, if swap { "Swap in" } else if open { "Place a shape" } else { "Open a circle" }));
+        self.refresh_prices();
+    }
+    fn gift_line(&self, slot: usize) -> String { self.lay.gift(slot).map_or(String::new(), |g| format!(r#"<p class="gift" style="--g:{}"><b>{}</b> A shape here {}.</p>"#, hex(crate::poster::gift_col(g)), g.name(), g.what())) }
+    fn hire_sheet(&mut self, slot: usize, swap: bool) {
+        if self.home.is_none() { return self.spare_sheet(slot, swap) }
+        let c = hire_cost(self.sv.hired());
+        let cards: String = Shape::ALL.iter().enumerate().map(|(i, s)| { let k = s.spec(); format!(r#"<button class="who" data-a="hire" data-id="{0}"><canvas data-p="{0}"></canvas><b>{1}</b><em>{2}</em>{3}. Strong on {4}.</button>"#, GOLD as usize + i, k.name, k.rhythm, k.what, BANDS[k.band]) }).collect();
         let note = if swap { "The level stays. Talents start over.".into() } else if c > 0.0 { format!(r#"Costs <b class="num" style="color:var(--gold)">{} starlight</b>. Each new circle costs more."#, fmt(c)) } else { "Your first shape is free.".into() };
-        let gift = self.lay.gift(slot).map_or(String::new(), |g| format!(r#"<p class="gift" style="--g:{}"><b>{}</b> A shape here {}.</p>"#, hex(crate::poster::gift_col(g)), g.name(), g.what()));
+        let gift = self.gift_line(slot);
         self.show(Sheet::Hire { slot, swap }, &format!(r#"<div class="hd"><h2>{}</h2>{CLOSE}</div>{gift}<p>{note}</p><div class="crew">{cards}</div>"#, if swap { "Swap in" } else { "Draw which shape?" }));
         self.refresh_prices();
     }
@@ -253,21 +298,23 @@ impl App {
         let q = doc().query_selector_all("#sheet canvas[data-t]").unwrap();
         for i in 0..q.length() { thumb(&q.item(i).unwrap().unchecked_into(), &songs[i as usize]) }
     }
-    pub fn results(&mut self, win: bool, next: Rc<Song>, news: &str) {
+    pub fn results(&mut self, win: bool, next: Rc<Song>, news: &str, ot: u32) {
         let r = self.run.as_ref().unwrap();
-        let mut by: Vec<(Shape, f64)> = vec![];
-        for (c, d) in self.sv.crew.iter().zip(r.dealt) { if let Some(c) = c { match by.iter_mut().find(|b| b.0 == c.id) { Some(b) => b.1 += d, None => by.push((c.id, d)) } } }
+        let mut by: Vec<(Item, f64)> = vec![];
+        for (c, d) in self.sv.crew.iter().zip(r.dealt) { if let Some(c) = c { match by.iter_mut().find(|b| b.0 == c.item) { Some(b) => b.1 += d, None => by.push((c.item, d)) } } }
         by.sort_by(|a, b| b.1.total_cmp(&a.1));
+        by.truncate(8);
         let gy = r.by_gyro;
         let top = by.first().map_or(1.0, |b| b.1.max(1.0)).max(gy);
-        let bars: String = by.iter().map(|(s, v)| format!(r#"<div>{}<i style="width:{:.1}%;background:{}"></i></div>"#, s.spec().name, v / top * 100.0, hex(s.spec().col))).chain((gy > 0.0).then(|| format!(r#"<div>Perfect notes<i style="width:{:.1}%;background:#ffcf5c"></i></div>"#, gy / top * 100.0))).collect();
-        let (name, rank, earned, kills, best) = (esc(self.song.title()), r.rank, r.earned + self.bonus, r.kills, r.best);
+        let bars: String = by.iter().map(|(s, v)| format!(r#"<div>{}<i style="width:{:.1}%;background:{}"></i></div>"#, forms::title(*s), v / top * 100.0, hex(forms::look(*s)))).chain((gy > 0.0).then(|| format!(r#"<div>Perfect notes<i style="width:{:.1}%;background:#ffcf5c"></i></div>"#, gy / top * 100.0))).collect();
+        let (name, rank, earned, kills) = (esc(self.song.title()), r.rank, r.earned + self.bonus, r.kills);
+        let draws = self.sv.ot / forms::DRAW;
         let cur = self.sv.rank(self.song.id).cur;
         let same = Rc::ptr_eq(&next, &self.song);
-        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{} {news}</p><div class="stats num"><div><b>{}</b>starlight</div><div><b>{kills}</b>notes resolved</div><div><b>{best}</b>best streak</div></div><div class="bars">{bars}</div>{}<div class="row"><button class="btn" data-a="next">{}<small id="cd" class="num"></small></button>{}<button class="btn alt" data-a="set">Setlist</button><button class="btn alt" data-a="mapposter">Poster</button></div>"#,
+        let html = format!(r#"<div class="hd"><h2>{}</h2></div><p>{} {news}</p><div class="stats num"><div><b>{}</b>starlight</div><div><b>{kills}</b>notes resolved</div><div><b>+{ot}</b>Overtones</div></div><div class="row" style="margin-bottom:14px"><button class="btn alt" data-a="studio" data-i="1">Studio<small>{draws} draw{} waiting</small></button></div><div class="bars">{bars}</div>{}<div class="row"><button class="btn" data-a="next">{}<small id="cd" class="num"></small></button>{}<button class="btn alt" data-a="set">Setlist</button><button class="btn alt" data-a="mapposter">Poster</button></div>"#,
             if win { "In perfect tune" } else { "The tone was lost" },
             if win && is_trial(rank) { format!("You cleared the rank {rank} trial on {name}.") } else if win { format!("{name} cleared at rank {rank}.") } else if is_trial(rank) { format!("The rank {rank} trial holds. Level up and take it again.") } else { format!("{name} {} rank {cur}. Level up and take it again.", if cur < rank { "drops to" } else { "stays at" }) },
-            fmt(earned),
+            fmt(earned), if draws == 1 { "" } else { "s" },
             if let Some(k) = self.sv.ready() { format!(r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="rebirth">Rebirth<small>Damage ×{}, on to map {}</small></button></div>"#, times(self.sv.rebirth_gain(k).1), k + 1) } else { String::new() },
             if !same { format!("Next: {}", esc(next.title())) } else if win { format!("Play rank {cur}") } else { "Try again".into() },
             if same { String::new() } else { format!(r#"<button class="btn alt" data-a="again">Same song, rank {cur}</button>"#) });
@@ -283,7 +330,7 @@ impl App {
         let (f, mult) = self.sv.rebirth_gain(to);
         let i = self.songs.iter().position(|s| Rc::ptr_eq(s, &self.song)).map_or(0, |i| (i + 1) % (self.sv.un + 1));
         let gold = legacy(to, self.songs[i].pay, mult);
-        self.show(Sheet::Rebirth, &format!(r#"<div class="hd"><h2>Rebirth</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Let the geometry dissolve, and begin map {} far stronger.</p><dl><dt>Damage</dt><dd class="num">×{} → <b style="color:var(--gold)">×{}</b></dd><dt>Followers</dt><dd class="num">+{}</dd><dt>Begin with</dt><dd class="num">{} starlight</dd><dt>All songs</dt><dd class="num">start at rank {}</dd></dl></div></div><p>You keep your followers and open songs. Shapes, levels, talents, tuning and starlight are let go.</p><div class="row"><button class="btn gold" data-a="reborn">Begin map {}</button><button class="btn alt" data-a="close">Not yet</button></div>"#,
+        self.show(Sheet::Rebirth, &format!(r#"<div class="hd"><h2>Rebirth</h2>{CLOSE}</div><div class="pf"><canvas data-p="gyro"></canvas><div><p>Let the geometry dissolve, and begin map {} far stronger.</p><dl><dt>Damage</dt><dd class="num">×{} → <b style="color:var(--gold)">×{}</b></dd><dt>Followers</dt><dd class="num">+{}</dd><dt>Begin with</dt><dd class="num">{} starlight</dd><dt>All songs</dt><dd class="num">start at rank {}</dd></dl></div></div><p>You keep every shape, your Overtones, followers and open songs, and 200 Overtones come with it. Circles and their levels, talents, tuning and starlight are let go.</p><div class="row"><button class="btn gold" data-a="reborn">Begin map {}</button><button class="btn alt" data-a="close">Not yet</button></div>"#,
             to + 1, times(self.sv.mult()), times(mult), fmt(f), fmt(gold), to * crate::maps::STEP + 1, to + 1));
     }
     /// Paint maps one at a time once the sheet is up, so opening it never waits for them to grow
@@ -394,7 +441,7 @@ impl App {
         self.countdown = None;
         let s = self.song.clone();
         let Some(r) = &self.run else { return };
-        let shapes: Vec<Option<Shape>> = self.sv.crew.iter().map(|c| c.map(|c| c.id)).collect();
+        let shapes: Vec<Option<Item>> = self.sv.crew.iter().map(|c| c.map(|c| c.item)).collect();
         let c = crate::poster::poster(&self.lay, &PALETTES[s.pal], &shapes, &crate::poster::Sheet { title: s.title(), over: if s.file.is_some() { "My song".into() } else { s.place.into() }, stats: vec![(format!("{}", r.rank), "rank".into()), (format!("{}", r.kills), "notes resolved".into()), self.plot.map_or((format!("{}", r.best), "best streak".into()), |p| (crate::weekly::tag(p.0), "seed".into()))], foot: if self.plot.is_some() { "Grown from the music and one player's seed. No two maps are alike.".into() } else { format!("{} Hz. Music by {}.", s.hz, s.by) } });
         self.poster_sheet(c, s.title(), "Your map");
     }
@@ -411,7 +458,7 @@ impl App {
         self.show(Sheet::Pause, &format!(r#"<div class="hd"><h2>Paused</h2>{CLOSE}</div><div class="row"><button class="btn" data-a="close">Resume</button><button class="btn alt" data-a="again">Restart song</button></div><div class="set">{set}</div>
 <h3>Account</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn alt" data-a="account">{}</button></div>
 {}
-<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>A shape earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Tap a shape to open it. Hold it to pick it up, then drag it to another circle, or let go and tap where it should go. Two shapes trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
+<details><summary>How it works</summary><ul><li>Bass brings Flats, mids bring Discords, treble brings Sharps. The louder the song, the more arrive.</li><li>Cacophony comes at the biggest rise in energy.</li><li>Match a shape’s band to a note for 1.5× damage. Each hits harder when the song is strong in its band.</li><li>Starlight comes in every second a song plays: your map’s number times the song’s rank. Losing is part of it, and every song leaves you stronger.</li><li>Finish any song for 10 Overtones. They pay for draws in the Studio, where shapes combine: grey, green, blue, purple, then gold.</li><li>Levels belong to the circle, so a better shape plays at full level straight away.</li><li>A perfect form earns a talent point every 5 levels. A gold diamond means one is waiting.</li><li>Tune Ophanim and it sends perfect notes up the staff as the chorus fills.</li><li>Some circles carry gifts. A blue Lens sees further, a gold Amplifier hits harder, a pink Echo repeats its shots.</li><li>Notes linger at a green fermata. They rush a red accent, but pay more if caught there.</li><li>Tap a shape to open it. Hold it to pick it up, then drag it to another circle, or let go and tap where it should go. Two shapes trade places.</li><li>Pinch or scroll to zoom, and drag an empty part of the map to look around.</li><li>Every song has its own map, and every 5 ranks it grows: more staff, more circles, then further gates.</li><li>The fifth rank of each map is a trial, far tougher than the rest. Clear one and Rebirth is ready: it carries 10 times the damage into the next map, where the notes are too strong without it.</li><li>Shapes beyond a small map’s nine circles wait for a bigger one. Where the staff divides, the notes take turns.</li><li>Tap the stage on the beat to strike and fill the chorus.</li><li>Keys: Space taps, C starts the chorus, 1–9 open the first nine circles, Z zooms, arrows move the map, P pauses.</li><li>Progress is saved in this browser, and to your account if you have one.</li></ul></details>
 <details><summary>Erase progress</summary><div class="row"><button class="btn alt" data-a="wipe">Erase everything</button></div></details>"#,
             if self.cloud.signed_in() { format!("You play as <b>{}</b>.", esc(&self.cloud.meta.name)) } else { "Progress is only on this device. An account keeps it safe and takes it anywhere.".into() }, if self.cloud.signed_in() { "Your account" } else { "Sign in or create an account" },
             if self.song.week { r#"<h3>Weekly challenge</h3><div class="row"><button class="btn alt" data-a="home">Leave the challenge</button></div>"#.to_string() } else { format!(r#"<h3>Rebirth</h3><p style="margin:4px 0 10px">{}</p><div class="row"><button class="btn gold" data-a="rebirth" {}>{}</button></div>"#,
@@ -436,6 +483,7 @@ impl App {
                 c.lvl += n;
                 let lvl = c.lvl;
                 self.sv.gold -= q;
+                self.level_up();
                 if let Some(p) = self.ports.first_mut() { p.lvl = lvl }
                 self.level_flash(i);
                 self.bought();
@@ -476,9 +524,20 @@ impl App {
             "move" => if let Some(Sheet::Slot(i)) = self.sheet { self.ask_move(i) },
             "swap" => if let Some(Sheet::Slot(i)) = self.sheet { self.hire_sheet(i, true) },
             "hire" => if let Some(Sheet::Hire { slot, swap }) = self.sheet {
-                let id = Shape::ALL[num("data-id")];
-                if swap { if let Some(c) = &mut self.sv.crew[slot] { if c.id != id { c.tal = [0; 3] } c.id = id } }
-                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower::new(id, 1)) }
+                let item = num("data-id") as Item;
+                if self.home.is_none() {
+                    if item as usize >= forms::ITEMS || (self.sv.lv[slot] == 0 && !self.sv.open(slot)) { return }
+                    self.sv.place(slot, item);
+                    self.level_flash(slot);
+                    self.bought();
+                    self.close();
+                    self.save();
+                    if self.sv.luck.pulls == 0 { self.toast("Five draws are waiting for you in the Studio.") }
+                    return;
+                }
+                let id = forms::shape(item);
+                if swap { if let Some(c) = &mut self.sv.crew[slot] { if c.id != id { *c = Tower::new(id, c.lvl) } } }
+                else { let q = hire_cost(self.sv.hired()); if self.sv.gold < q { return } self.sv.gold -= q; self.sv.crew[slot] = Some(Tower::new(id, 1)); self.sv.lv[slot] = 1 }
                 self.level_flash(slot);
                 self.bought();
                 self.close();
@@ -504,12 +563,21 @@ impl App {
                 self.reborn = true;
                 self.save();
                 self.paused = false;
-                let msg = format!("{} starlight to begin with. Draw your first shape, free.", fmt(self.sv.gold));
+                let msg = format!("{} starlight to begin with. Tap a circle to place your first shape, free.", fmt(self.sv.gold));
                 self.play(first, Some(msg));
             }
             "week" => self.week_sheet(),
             "playweek" => { if self.title { self.leave_title(); } self.play_week() }
             "home" => self.home_song(),
+            "studio" => self.studio(num("data-i") as u8),
+            "tab" => self.studio(num("data-i") as u8),
+            "item" => self.item_sheet((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
+            "combine" => self.combine((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
+            "best" => self.place_best(),
+            "draw" => self.draw_shapes(num("data-n") as u32),
+            "owner" => self.owner_sheet(),
+            "grant" => self.grant(num("data-n") as u32),
+            "auto" => { let v = !self.sv.set.auto; self.sv.set.auto = v; self.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); self.save(); if let Some(Sheet::Slot(i)) = self.sheet { self.slot_sheet(i) } }
             "poster" => self.week_poster(num("data-i")),
             "peek" => self.peek(num("data-i")),
             "agree" => self.agree(),
@@ -683,9 +751,11 @@ pub fn bind() {
     click("who", |a| a.enter("who"));
     click("bMenu", |a| a.pause_sheet());
     click("cho", |a| a.chorus_button());
-    click("bAuto", |a| { let v = !a.sv.set.auto; a.sv.set.auto = v; pressed("bAuto", v); a.toast(if v { "Starlight now goes to the cheapest level." } else { "Auto-level is off." }); a.save() });
+    click("bStu", |a| { let t = (a.sv.ot >= forms::DRAW && !a.sv.makeable()) as u8; a.studio(t) });
     click("veil", |a| if !a.ended || a.sheet != Some(Sheet::Results) { a.close() });
     on::<Event>(&el("sheet"), "click", |e| {
+        // a tap anywhere hurries a draw along
+        let _ = el::<Element>("sheet").class_list().add_1("skip");
         let Some(b) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("[data-a]").ok().flatten()) else { return };
         if !b.has_attribute("disabled") { app(|a| a.action(b.unchecked_ref())); }
     });
