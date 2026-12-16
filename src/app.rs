@@ -4,6 +4,7 @@ use crate::art::{blink, dashes, drift, Art, FoeLook, GyroLook, Palette, TowerLoo
 use crate::audio::{Audio, Cue};
 use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
+use crate::fx::{self, Bits, Fx, FxKind};
 use crate::forms;
 use crate::gear;
 use crate::notes;
@@ -49,16 +50,6 @@ pub fn week_songs() -> Vec<Rc<Song>> {
     weekly::SONGS.iter().map(|s| Rc::new(Song { id: s.0, hz: s.1, name: s.2.into(), short: None, by: s.3, place: "Weekly", said: "", base: 1.0, pay: 1.0, map: Rc::new(maps[s.0].clone()), pal: s.4, rate: 1.0, file: None, week: true })).collect()
 }
 
-enum FxKind {
-    Ring { x: f32, y: f32, r: f32, c: Col },
-    Bloom { x: f32, y: f32, r: f32 },
-    Vortex { x: f32, y: f32, r: f32 },
-    Shot { x: f32, y: f32, foe: u32, tx: f32, ty: f32, shape: Shape, r: f32, big: bool, c: Col },
-    Beam { x: f32, y: f32, a: f32, l: f32, c: Col },
-    Chain { x: f32, y: f32, to: Vec<(u32, f32, f32)>, c: Col },
-}
-struct Fx { k: FxKind, t: f32, d: f32 }
-struct Spark { x: f32, y: f32, vx: f32, vy: f32, l: f32, d: f32, r: f32, c: Col }
 struct Float { x: f32, y: f32, s: String, c: Col, z: f32, l: f32 }
 struct Mote { x: f32, y: f32, s: f32, p: f32, n: usize }
 enum CutKind { Gyro, Banner(String, String, Col) }
@@ -97,7 +88,8 @@ pub struct App {
     pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
     sped: bool, taps: Vec<f64>, /// the next stage is the first of a new life
     pub reborn: bool, density: f32, slow: f32,
-    fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
+    fx: Vec<Fx>, bits: Bits, /// slowed notes: how long each has been iced over, where it last stood, and its size
+    iced: HashMap<u32, (f32, f32, f32, f32, f32)>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, /// in the Studio: which tool draws, and which bar is being written
     pub tool: u8, pub bar: usize, pub slot: usize, /// a skin being looked at before it is worn
@@ -138,7 +130,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: { let s = Save::load(calm); forms::wear(s.skin); s }, song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], bits: Bits::default(), iced: HashMap::new(), floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, tool: 0, bar: 0, slot: 0, skin: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -382,7 +374,8 @@ impl App {
         self.credited = 0.0;
         self.bonus = 0.0;
         self.fx.clear();
-        self.sparks.clear();
+        self.bits.clear();
+        self.iced.clear();
         self.floats.clear();
         self.last_buy = -1;
         self.est = 0.0;
@@ -548,12 +541,11 @@ impl App {
     }
 
     // ---- events become light and sound ----
-    fn spark(&mut self, x: f32, y: f32, c: Col, n: usize, v: f32) {
-        for _ in 0..n { if self.sparks.len() >= 320 { return } let a = rnd() * TAU; let s = v * (0.3 + rnd()); self.sparks.push(Spark { x, y, vx: a.cos() * s, vy: a.sin() * s, l: 1.0, d: 1.6 + rnd() * 1.6, r: 3.0 + rnd() * 5.0, c }) }
-    }
+    fn spark(&mut self, x: f32, y: f32, c: Col, n: usize, v: f32) { self.bits.chips(x, y, c, n, v) }
+    fn light(&mut self, k: FxKind, d: f32) { self.fx.push(Fx::new(k, d)) }
     fn float(&mut self, x: f32, y: f32, s: String, c: Col, z: f32) { if self.floats.len() < 26 { self.floats.push(Float { x, y, s, c, z, l: 1.0 }) } }
-    fn ring(&mut self, x: f32, y: f32, r: f32, c: Col, d: f32) { self.fx.push(Fx { k: FxKind::Ring { x, y, r, c }, t: 0.0, d }) }
-    pub fn level_flash(&mut self, i: usize) { self.pose[i].pop = 1.0; let (x, y) = self.lay.slots[i]; self.spark(x as f32, y as f32, rgb(0xffe27a), 6, 190.0) }
+    fn ring(&mut self, x: f32, y: f32, r: f32, c: Col, d: f32) { self.light(FxKind::Ring { x, y, r, c }, d) }
+    pub fn level_flash(&mut self, i: usize) { self.pose[i].pop = 1.0; let (x, y) = self.lay.slots[i]; self.spark(x as f32, y as f32, rgb(0xffe27a), 4, 190.0); self.bits.glints(x as f32, y as f32, 50.0, rgb(0xffe27a), 3) }
     fn banner(&mut self, a: String, b: String, c: Col) { self.cut = Some(Cut { k: CutKind::Banner(a, b, c), t: 0.0, d: 2.4 }) }
     pub fn cue(&mut self, c: Cue, step: i64) { if self.sv.set.sfx > 0.0 && !hidden() { self.audio.cue(c, step) } }
     fn events(&mut self) {
@@ -574,28 +566,38 @@ impl App {
                     self.cue(Cue::Shot(shape), step);
                     let c = self.sv.crew[slot].map_or(rgb(k.col), |t| rgb(forms::look(t.item)));
                     let (k, d) = match k.attack {
-                        Attack::Pull => (FxKind::Vortex { x, y, r: r as f32 }, 0.6),
-                        Attack::Nova => (FxKind::Bloom { x, y, r: r as f32 }, 0.55),
-                        Attack::Pierce => (FxKind::Beam { x, y, a, l: r as f32, c }, 0.28),
-                        Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.34),
-                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, r: r as f32, big: matches!(k.attack, Attack::Splash | Attack::Heavy), c }, 0.12),
+                        Attack::Pull => (FxKind::Hole { x, y, r: r as f32, c }, 0.7),
+                        Attack::Nova => (FxKind::Frost { x, y, r: r as f32, c }, 0.95),
+                        Attack::Pierce => (FxKind::Beam { x, y, a, l: r as f32, c }, 0.34),
+                        Attack::Chain => (FxKind::Chain { x, y, to: to.iter().map(|t| (t.0, t.1 as f32, t.2 as f32)).collect(), c }, 0.5),
+                        _ => (FxKind::Shot { x, y, foe: id, tx, ty, shape, r: r as f32, big: matches!(k.attack, Attack::Splash | Attack::Heavy), heavy: k.attack == Attack::Heavy, c }, 0.12),
                     };
                     // extra targets get their own shots; a beam that looks both ways gets its twin
-                    if let FxKind::Shot { big, .. } = k { for o in to.iter().skip(1) { self.fx.push(Fx { k: FxKind::Shot { x, y, foe: o.0, tx: o.1 as f32, ty: o.2 as f32, shape, r: r as f32, big, c }, t: 0.0, d }) } }
-                    if both { self.fx.push(Fx { k: FxKind::Beam { x, y, a: a + PI, l: r as f32, c }, t: 0.0, d }) }
-                    self.fx.push(Fx { k, t: 0.0, d });
+                    if let FxKind::Shot { big, heavy, .. } = k { for o in to.iter().skip(1) { self.light(FxKind::Shot { x, y, foe: o.0, tx: o.1 as f32, ty: o.2 as f32, shape, r: r as f32, big, heavy, c }, d) } }
+                    if both { self.light(FxKind::Beam { x, y, a: a + PI, l: r as f32, c }, d) }
+                    self.light(k, d);
                 }
                 GameEvent::Hit { x, y, r, dmg, strong, attack, slot } => {
                     let c = slot.and_then(|i| self.sv.crew[i]).map_or(Col::WHITE, |t| rgb(forms::look(t.item)));
-                    if self.sparks.len() < 220 { self.spark(x as f32, y as f32, c, if attack == Attack::Splash { 2 } else { 3 }, 170.0) }
+                    let (fx, fy) = (x as f32, y as f32);
+                    if self.bits.len() < 260 && !matches!(attack, Attack::Splash | Attack::Chain) {
+                        // sparks carry on the way the blow was going
+                        let (a, wide) = slot.map_or((0.0, PI), |i| { let s = self.lay.slots[i]; ((fy - s.1 as f32).atan2(fx - s.0 as f32), 0.8) });
+                        self.bits.spray(fx, fy, a, wide, c, 3, 330.0);
+                    }
+                    if strong && attack == Attack::Shot && self.fx.len() < 40 { self.light(FxKind::Crit { x: fx, y: fy, c }, 0.22) }
                     if attack == Attack::Splash && strong { self.shake = (self.shake + 0.06).min(1.0) }
                     if strong && rnd() < 0.35 { self.float(x as f32, (y - r) as f32, fmt(dmg.max(1.0)), rgb(0xffe27a), 22.0) }
                 }
                 GameEvent::Kill { x, y, kind, pay } => {
                     let (x, y, boss) = (x as f32, y as f32, kind == FoeKind::Cacophony);
                     let k = kind.spec();
-                    self.spark(x, y, BAD, if boss { 60 } else { 6 }, if boss { 460.0 } else { 210.0 });
-                    self.ring(x, y, k.r as f32 * 2.0, rgb(0xfff6e4), 0.3);
+                    if boss { self.light(FxKind::Undoing { x, y, c: BAD }, 1.3) } else {
+                        // it comes apart, and the wrong goes out of it
+                        self.bits.shards(x, y, k.r as f32 * 0.6, BAD, if k.cost > 2.0 { 7 } else { 4 }, 240.0);
+                        self.bits.glints(x, y, k.r as f32, rgb(0xfff6e4), 1);
+                        self.ring(x, y, k.r as f32 * 2.0, rgb(0xfff6e4), 0.3);
+                    }
                     if k.cost > 2.0 { self.float(x, y - 30.0, format!("+{}", fmt(pay.max(1.0))), gold, if boss { 46.0 } else { 26.0 }) }
                     if boss { self.shake = 1.0; self.banner("Cacophony resolved".into(), format!("+{} starlight", fmt(pay)), gold) }
                 }
@@ -603,7 +605,7 @@ impl App {
                 GameEvent::Pluck { x, y, pitch } => {
                     let h = self.lay.heart;
                     self.cue(Cue::Note(pitch, notes::SIXTEENTHS), -30 - pitch as i64);
-                    self.fx.push(Fx { k: FxKind::Chain { x: h.0 as f32, y: h.1 as f32, to: vec![(u32::MAX, x as f32, y as f32)], c: rgb(gear::col(self.sv.worn()[gear::ARPEGGIO].unwrap_or(0))) }, t: 0.0, d: 0.3 });
+                    self.light(FxKind::Chain { x: h.0 as f32, y: h.1 as f32, to: vec![(u32::MAX, x as f32, y as f32)], c: rgb(gear::col(self.sv.worn()[gear::ARPEGGIO].unwrap_or(0))) }, 0.34);
                 }
                 GameEvent::Gear(s) => {
                     let c = rgb(gear::col(self.sv.worn()[s].unwrap_or(0)));
@@ -612,17 +614,18 @@ impl App {
                     for k in 0..3 { self.ring(h.0 as f32, h.1 as f32, 260.0 + 220.0 * k as f32, c, 0.5 + 0.2 * k as f32) }
                     if s == gear::DA_CAPO { self.banner("Da Capo".into(), "Back to the beginning".into(), c) } else { self.float(h.0 as f32, h.1 as f32 - 190.0, gear::NAMES[s].into(), c, 34.0) }
                 }
-                GameEvent::Burst { x, y, r } => { self.ring(x as f32, y as f32, r as f32, GOLD, 0.45); self.spark(x as f32, y as f32, GOLD, 16, 320.0) }
+                GameEvent::Burst { x, y, r } => { self.light(FxKind::Firework { x: x as f32, y: y as f32, r: r as f32, c: GOLD }, 0.7) }
                 GameEvent::Perfect => { self.cue(Cue::Perfect, -9); let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, GOLD, 0.4) }
                 GameEvent::Clash { x, y, spent } => {
                     let (x, y) = (x as f32, y as f32);
                     self.cue(Cue::Clash, -11);
-                    self.spark(x, y, GOLD, if spent { 14 } else { 7 }, 260.0);
+                    self.bits.spray(x, y, 0.0, PI, GOLD, if spent { 12 } else { 6 }, 420.0);
+                    self.light(FxKind::Crit { x, y, c: GOLD }, 0.26);
                     self.ring(x, y, if spent { 85.0 } else { 55.0 }, GOLD, 0.3);
                 }
                 GameEvent::Leak => { self.cue(Cue::Leak, -kills); self.shake = (self.shake + 0.45).min(1.0); self.gyro_hit = 1.0; ui::replay("hp", "hurt") }
-                GameEvent::Broken => { self.audio.muffle(true); self.banner("Ophanim has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
-                GameEvent::Chorus => { self.cut = Some(Cut { k: CutKind::Gyro, t: 0.0, d: 1.35 }); self.cue(Cue::Chorus, -1); self.shake = (self.shake + 0.3).min(1.0) }
+                GameEvent::Broken => { let h = self.lay.heart; self.bits.shards(h.0 as f32, h.1 as f32, 120.0, rgb(0xff5a3c), 40, 520.0); self.audio.muffle(true); self.banner("Ophanim has fallen".into(), "Half starlight until the song ends".into(), rgb(0xff5a3c)); self.toast("Restart from Pause, or let the song play out.") }
+                GameEvent::Chorus => { let h = self.lay.heart; let c = rgb(self.palette().c); self.light(FxKind::Sunburst { x: h.0 as f32, y: h.1 as f32, c }, 2.4); self.cut = Some(Cut { k: CutKind::Gyro, t: 0.0, d: 1.35 }); self.cue(Cue::Chorus, -1); self.shake = (self.shake + 0.3).min(1.0) }
                 GameEvent::Wave(i) => {
                     if i == 0 || self.cut.as_ref().is_some_and(|c| c.t < 0.6) { continue }
                     let w = self.run.as_ref().unwrap().plan.waves[i].clone();
@@ -869,6 +872,7 @@ impl App {
         // the malformed
         let run = self.run.as_ref().unwrap();
         let g = &mut self.gfx;
+        let mut thaw = vec![];
         let mut order: Vec<&Foe> = run.foes.iter().collect();
         order.sort_by(|a, b| a.y.total_cmp(&b.y));
         for f in order {
@@ -879,6 +883,11 @@ impl App {
             g.translate(x, y);
             g.scale(z, z);
             self.art.foe(g, &FoeLook { kind: f.kind, id: f.id, slow: f.slow > 0.0, flash: f.flash as f32, t, pulse: if calm { 0.0 } else { pulse }, calm });
+            if f.slow > 0.0 {
+                let i = self.iced.entry(f.id).or_insert((0.0, x, y, 0.0, 0.0));
+                *i = (i.0 + dt * self.sv.set.speed as f32, x, y, f.kind.spec().r as f32 * z, t);
+                fx::frozen(g, f.kind.spec().r as f32, f.id, i.0, f.slow as f32, t, calm);
+            }
             g.pop();
             let k = f.kind.spec();
             if f.hp < f.max && k.cost > 2.0 {
@@ -888,6 +897,9 @@ impl App {
                 g.rect(x - w / 2.0, yy, w * (f.hp / f.max).max(0.0) as f32, 6.0, Col::WHITE);
             }
         }
+        // ice that was there a frame ago and is not now: it slid off, or what wore it is gone
+        self.iced.retain(|id, i| { if i.4 == t { return true } thaw.push((*i, !run.foes.iter().any(|f| f.id == *id))); false });
+        for ((_, x, y, r, _), dead) in thaw { if self.bits.len() < 300 { self.bits.shards(x, y, r, rgb(0xa6ecff), if dead { 10 } else { 4 }, if dead { 330.0 } else { 130.0 }); if dead { self.bits.snow(x, y, r, 3); self.bits.glints(x, y, r * 1.3, rgb(0xdcf6ff), 2) } } }
         // the perfect ones, coming the other way
         for p in &run.perfects {
             if let Some(n) = p.note {
@@ -910,48 +922,12 @@ impl App {
         let find = |id: u32, x: f32, y: f32| run.foes.iter().find(|f| f.id == id).map_or((x, y), |f| (f.x as f32, f.y as f32));
         let mut more = vec![];
         let quick = (self.sv.set.speed as f32).sqrt();
-        for f in &mut self.fx {
-            f.t += dt * quick;
-            let u = (f.t / f.d).min(1.0);
-            let q = 1.0 - (1.0 - u).powi(3);
-            let mut p = Path::new();
-            match &mut f.k {
-                FxKind::Ring { x, y, r, c } => { p.poly(6, *r * q, u, *x, *y); g.stroke(&p, 7.0 * (1.0 - u) + 1.5, c.a(1.0 - u), 0.3) }
-                FxKind::Bloom { x, y, r } => {
-                    for i in 0..6 { let a = i as f32 / 6.0 * TAU + u * 0.5; p.circ(*x + a.cos() * *r * q * 0.5, *y + a.sin() * *r * q * 0.5, *r * q * 0.5); }
-                    p.circ(*x, *y, *r * q);
-                    g.stroke(&p, 3.4, rgb(0x9fe8ff).a((1.0 - u) * 0.9), 0.5);
-                }
-                FxKind::Vortex { x, y, r } => {
-                    // arms that wind inward
-                    for i in 0..7 { for j in 0..=12 { let v = j as f32 / 12.0; let a = i as f32 / 7.0 * TAU + v * 1.5 + u * 2.2; let d = *r * (1.0 - u * 0.85) * (0.35 + 0.65 * v); let (px, py) = (*x + a.cos() * d, *y + a.sin() * d); if j == 0 { p.mv(px, py) } else { p.ln(px, py) }; } }
-                    g.stroke(&p, 4.0, rgb(0x35e8ff).a((1.0 - u) * 0.9), 0.5);
-                }
-                FxKind::Shot { x, y, foe, tx, ty, shape, r, big, c } => {
-                    (*tx, *ty) = find(*foe, *tx, *ty);
-                    self.art.shot(g, *shape, *c, *x + (*tx - *x) * u, *y + (*ty - *y) * u, if *big { 26.0 } else { 17.0 }, f.t * 16.0);
-                    if u >= 1.0 && *big { more.push(Fx { k: FxKind::Ring { x: *tx, y: *ty, r: if *shape == Shape::Merkaba { *r } else { 80.0 }, c: *c }, t: 0.0, d: 0.28 }) }
-                }
-                FxKind::Beam { x, y, a, l, c } => { let (s0, s1) = ((u * 1.5 - 0.5).max(0.0) * *l, (u * 1.5).min(1.0) * *l); let (s, k) = a.sin_cos(); g.seg(*x + k * s0, *y + s * s0, *x + k * s1, *y + s * s1, 14.0 * (1.0 - u * 0.6), *c, 1.0) }
-                FxKind::Chain { x, y, to, c } => {
-                    p.mv(*x, *y);
-                    let mut at = (*x, *y);
-                    for (i, t) in to.iter_mut().enumerate() { (t.1, t.2) = find(t.0, t.1, t.2); p.quad((at.0 + t.1) / 2.0, (at.1 + t.2) / 2.0 - if i % 2 == 1 { -50.0 } else { 50.0 }, t.1, t.2); at = (t.1, t.2) }
-                    g.stroke(&p, 9.0, c.a(1.0 - u), 1.0);
-                }
-            }
-        }
+        // when a lot is going on, or the device is falling behind, the extras go first
+        let lite = self.fx.len() > 26 || self.slow > 0.8;
+        for f in &mut self.fx { fx::draw(f, g, &self.art, dt * quick, calm, lite, &find, &mut self.bits, &mut more) }
         self.fx.retain(|f| f.t < f.d);
         self.fx.append(&mut more);
-        for p in &mut self.sparks {
-            p.l -= dt * p.d;
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-            p.vy += 260.0 * dt;
-            p.vx *= (-1.8 * dt).exp();
-            if p.l > 0.0 { let r = p.r * p.l; g.tri([(p.x, p.y - r * 1.5), (p.x + r * 1.3, p.y + r), (p.x - r * 1.3, p.y + r)], p.c.a((p.l * 1.6).min(1.0))) }
-        }
-        self.sparks.retain(|p| p.l > 0.0);
+        self.bits.draw(g, dt);
         if let Some(d) = self.drag.as_ref().filter(|d| d.moved) { if let Some(c) = self.sv.crew[d.from] {
             let to = over.and_then(|o| o.1).map_or((d.x, d.y), |i| (lay.slots[i].0 as f32, lay.slots[i].1 as f32));
             let reach = lay.reach(over.and_then(|o| o.1).unwrap_or(d.from), &c) as f32;

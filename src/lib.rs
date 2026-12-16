@@ -25,6 +25,8 @@ mod board;
 #[cfg(target_arch = "wasm32")]
 mod cloud;
 #[cfg(target_arch = "wasm32")]
+mod fx;
+#[cfg(target_arch = "wasm32")]
 mod gate;
 #[cfg(target_arch = "wasm32")]
 mod gfx;

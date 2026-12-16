@@ -44,6 +44,7 @@ Signed in, a collection lives on the server. Draws are rolled there, and everyth
 | `src/analysis.rs` | Song to beat map: FFT, tempo, beat tracking, key |
 | `src/sim.rs` | The rules. No browser code, so tests replay whole songs |
 | `src/gfx.rs` | WebGL2 renderer: one instanced stream, then bloom |
+| `src/fx.rs` | Lightning, frost, blasts and the rest, staged after [pixelfx](https://github.com/patch-gg/pixelfx) (see `NOTICE.md`) |
 | `src/art.rs` | Sacred geometry, malformed notes, the Ophanim |
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
