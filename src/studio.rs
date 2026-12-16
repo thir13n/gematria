@@ -2,11 +2,13 @@
 use crate::app::{fmt, App};
 use crate::audio::Cue;
 use crate::forms::{self, Item, *};
+use crate::notes::{self, Note};
 use crate::sim::SLOTS;
 use crate::ui::{esc, hex, Sheet, CLOSE};
 
 pub const OT: &str = r#"<svg class="ot" viewBox="-12 -12 24 24" aria-hidden="true"><circle r="9.5"/><circle r="5"/><circle r="1.6"/></svg>"#;
 const COMPASS: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><circle cy="8" r="30" opacity=".5"/><path d="M0 -36L-18 30M0 -36L20 26M-9 -4H10"/><circle cy="-38" r="4"/></svg>"#;
+const QUILL: &str = r#"<svg class="cmp" viewBox="-44 -44 88 88" aria-hidden="true"><path d="M-30 36C-18 6 6 -30 34 -38C32 -10 8 16 -18 20M-30 36L10 -14"/><path d="M-36 38H6" opacity=".5"/></svg>"#;
 /// A still picture of a shape, painted when its sheet goes up
 pub fn pic(i: Item) -> String { format!(r#"<canvas data-g="{i}" aria-hidden="true"></canvas>"#) }
 fn col(i: Item) -> String { format!("--k:{}", hex(forms::col(i))) }
@@ -21,12 +23,12 @@ fn share(p: f64) -> String { let v = p * 100.0; if v < 9.95 { format!("{v:.1}%")
 impl App {
     fn head(&self, tab: u8) -> String {
         format!(r#"<div class="hd"><h2>Studio</h2><span class="otv num" aria-label="{0} Overtones">{OT}{0}</span>{CLOSE}</div><div class="tabs" role="group" aria-label="Studio">{1}</div>"#, fmt(self.sv.ot as f64),
-            [("Shapes", self.sv.makeable()), ("Draw", self.sv.ot >= DRAW)].iter().enumerate().map(|(i, (t, dot))| format!(r#"<button data-a="tab" data-i="{i}" aria-pressed="{}"{}>{t}</button>"#, i as u8 == tab, if *dot { r#" class="dot""# } else { "" })).collect::<String>())
+            [("Shapes", self.sv.makeable()), ("Notes", self.sv.mergeable() > 0), ("Draw", self.sv.ot >= DRAW)].iter().enumerate().map(|(i, (t, dot))| format!(r#"<button data-a="tab" data-i="{i}" aria-pressed="{}"{}>{t}</button>"#, i as u8 == tab, if *dot { r#" class="dot""# } else { "" })).collect::<String>())
     }
     pub fn studio(&mut self, tab: u8) {
         if self.home.is_some() { return self.toast("The Studio is closed during a challenge: everyone plays with the same shapes.") }
         self.countdown = None;
-        let body = if tab == 0 { self.shapes() } else { self.drawing() };
+        let body = match tab { 0 => self.shapes(), 1 => self.writing(), _ => self.drawing() };
         let html = self.head(tab) + &body;
         self.show(Sheet::Studio(tab), &html);
     }
@@ -107,16 +109,120 @@ impl App {
         self.studio(0);
         self.toast("Your strongest shapes are on the map.");
     }
+    // ---- notes ----
+    fn writing(&mut self) -> String {
+        let open = notes::open(self.sv.maps);
+        self.bar = self.bar.min(open - 1);
+        let w = self.sv.written();
+        let pic = |n: Note| format!(r#"<canvas data-n="{n}" aria-hidden="true"></canvas>"#);
+        // the next bar to come is shown, shut
+        let bars: String = (0..notes::BARS.min(open + 1)).map(|b| {
+            if b >= open { return format!(r#"<div class="stave shut"><span><b>Bar {}</b><i>Opens on map {}</i></span><div class="lines"></div></div>"#, b + 1, b + 1) }
+            let bar = &self.sv.bars[b];
+            let used = notes::used(bar);
+            let written: String = bar.iter().enumerate().map(|(i, n)| format!(r#"<button style="grid-column:span {};--k:{}" data-a="unwrite" data-b="{b}" data-i="{i}" aria-label="Take {} out of bar {}">{}{}</button>"#, notes::beats(*n), hex(notes::col(*n)), notes::title(*n), b + 1, pic(*n), if notes::plus(*n) { "<u>+1</u>" } else { "" })).collect();
+            let room: String = (used..notes::BEATS).map(|_| format!(r#"<button class="room" data-a="bar" data-i="{b}" aria-label="Write in bar {}">+</button>"#, b + 1)).collect();
+            format!(r#"<div class="stave{}"><button data-a="bar" data-i="{b}"><b>Bar {}{}</b><i class="num">{used} of 4 beats</i></button><div class="lines">{written}{room}</div></div>"#, if b == self.bar { " on" } else { "" }, b + 1, if b == self.bar && open > 1 { ": writing here" } else { "" })
+        }).collect();
+        let own = &self.sv.notes;
+        let mut have: Vec<Note> = (0..notes::NOTES as Note).filter(|n| own[*n as usize] > 0).collect();
+        have.sort_by_key(|n| (std::cmp::Reverse(notes::grade(*n)), notes::kind(*n)));
+        let cells: String = have.iter().map(|n| { let spare = own[*n as usize] - w[*n as usize]; format!(r#"<div class="cell{}" style="--k:{}"><button data-a="write" data-i="{n}" aria-label="Write {}">{}<b>{}</b><small>{}</small></button><em class="num">×{}</em>{}<button class="why" data-a="note" data-i="{n}" aria-label="About {}">?</button></div>"#, if spare == 0 { " out" } else { "" }, hex(notes::col(*n)), notes::title(*n), pic(*n), notes::spec(*n).name, if spare == 0 { "In a bar".into() } else { format!("{spare} spare") }, own[*n as usize], if notes::plus(*n) { "<u>+1</u>" } else { "" }, notes::title(*n)) }).collect();
+        let ready = self.sv.mergeable();
+        let strong: f64 = self.sv.music().iter().flatten().map(|n| notes::power(*n) * notes::beats(*n) as f64).sum::<f64>() * 1000.0;
+        format!(r#"<h3>Your music <i class="num">Strength {}</i></h3>{bars}<div class="row" style="margin:10px 0 4px"><button class="btn alt" data-a="hear">Hear it<small>In this song’s key</small></button><button class="btn alt" data-a="compose">Write my strongest</button></div><h3>Your notes <i>Tap to write</i></h3>{}<div class="cells four">{cells}</div>"#, fmt(strong.round()), if ready > 0 { format!(r#"<div class="row" style="margin-bottom:10px"><button class="btn gold" data-a="mergeall">Raise all<small>{ready} kind{} ready</small></button></div>"#, if ready == 1 { "" } else { "s" }) } else { String::new() })
+    }
+    /// The bars have changed: save, let the stage know, and show them
+    pub fn rewritten(&mut self, say: &str) {
+        if let Some(r) = &mut self.run { if self.home.is_none() { r.music = self.sv.music() } }
+        self.save();
+        if matches!(self.sheet, Some(Sheet::Studio(1))) { let e: web_sys::Element = crate::ui::el("sheet"); let y = e.scroll_top(); self.studio(1); e.set_scroll_top(y) }
+        if !say.is_empty() { self.toast(say) }
+    }
+    pub fn write_note(&mut self, n: Note) {
+        if n as usize >= notes::NOTES { return }
+        let open = notes::open(self.sv.maps);
+        // the bar being written, or else the first with room
+        let Some(b) = std::iter::once(self.bar).chain(0..open).find(|b| self.sv.write(*b, n)) else {
+            return self.toast(if self.sv.notes[n as usize] <= self.sv.written()[n as usize] { "All of those are already in your bars." } else { "No room for it. Tap a note in a bar to take it out first." });
+        };
+        self.audio.note(notes::pitch(b, (notes::used(&self.sv.bars[b]) - notes::beats(n)) as f64), notes::kind(n), 0.0);
+        self.rewritten("");
+    }
+    pub fn unwrite(&mut self, b: usize, i: usize) { self.bar = b.min(3); self.sv.unwrite(b, i); self.rewritten("") }
+    pub fn note_sheet(&mut self, n: Note) {
+        self.countdown = None;
+        let (k, own, w) = (notes::spec(n), self.sv.notes.clone(), self.sv.written());
+        let pic = |n: Note| format!(r#"<canvas data-n="{n}" aria-hidden="true"></canvas>"#);
+        let c = |n: Note| format!("--k:{}", hex(notes::col(n)));
+        let next = if notes::gold(n) { String::new() } else {
+            let up = n + 1;
+            let (need, any) = notes::recipe(up).unwrap();
+            let mut s = format!(r#"<div class="need" style="{}">{}<span><b>{}</b></span><strong class="num {}">{} / {need}</strong></div>"#, c(n), pic(n), notes::title(n), if own[n as usize] >= need { "ok" } else { "" }, own[n as usize]);
+            if let Some((g, m)) = any { let have: u32 = (0..notes::KINDS).map(|k| k * notes::GRADES + g).map(|p| own[p as usize] - w[p as usize]).sum::<u32>() - if g == notes::grade(n) { need } else { 0 }.min(own[n as usize]); s += &format!(r#"<div class="need" style="--k:{}"><span class="any">Any</span><span><b>Any {m} {} notes</b><small>From your spares, whichever you have most of</small></span><strong class="num {}">{have} / {m}</strong></div>"#, hex(notes::col(g)), notes::title(g).split(' ').next().unwrap_or("").to_lowercase(), if have >= m { "ok" } else { "" }) }
+            let go = notes::spend(&own, &w, up, true);
+            format!(r#"<h3>Raise it to {}</h3>{s}{}"#, notes::title(up), if go.is_some() { format!(r#"<div class="row"><button class="btn gold" data-a="merge" data-i="{up}">{}</button></div>"#, if notes::gold(up) { "Raise to gold" } else { "Raise" }) } else { String::new() })
+        };
+        self.show(Sheet::Note(n), &format!(r#"<div class="hd"><button class="x" data-a="tab" data-i="1" aria-label="Back to your notes"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none"/></svg></button><h2>{}</h2>{CLOSE}</div><div class="big" style="{}">{}</div><p class="mid">{}.</p><dl class="facts"><dt>Length</dt><dd>{} beat{}</dd><dt>You own</dt><dd class="num">{}</dd><dt>Strength</dt><dd class="num">{}</dd><dt>{}</dt><dd>{}</dd></dl>{next}"#,
+            notes::title(n), c(n), pic(n), k.what, k.beats, if k.beats == 1 { "" } else { "s" }, own[n as usize], if notes::gold(n) { "100%".into() } else { format!("{} of a golden one", share(notes::power(n))) }, if notes::gold(n) { "Golden power" } else { "Once golden" }, k.gold));
+    }
+    pub fn merge(&mut self, n: Note) {
+        if self.home.is_some() || n as usize >= notes::NOTES || !self.sv.merge(n, true) { return }
+        self.cue(if notes::tier(n) >= 2 { Cue::Perfect } else { Cue::Buy }, -3);
+        self.rewritten("");
+        self.note_sheet(n);
+        self.toast(&if notes::gold(n) { format!("{}: {}.", notes::title(n), notes::spec(n).gold) } else { format!("{} made.", notes::title(n)) });
+        crate::ui::replay("sheet", "made");
+    }
+    pub fn merge_all(&mut self) {
+        if self.home.is_some() { return }
+        let k = self.sv.merge_all();
+        self.cue(Cue::Perfect, -3);
+        self.rewritten(&format!("{k} note{} raised.", if k == 1 { "" } else { "s" }));
+    }
+    /// Play the bars through once, one after another
+    pub fn hear(&mut self) {
+        let beat = (60.0 / self.song.map.bpm).clamp(0.3, 0.6);
+        let mut at = 0.05;
+        for (b, bar) in self.sv.music().iter().enumerate() {
+            let mut t = 0.0;
+            for n in bar { for p in notes::parts(*n) { self.audio.note(notes::pitch(b, t + p), notes::kind(*n), at + (t + p) * beat) } t += notes::beats(*n) as f64 }
+            if !bar.is_empty() { at += beat * notes::BEATS as f64 }
+        }
+        if at < 0.1 { self.toast("Write a note in a bar first.") }
+    }
     fn drawing(&self) -> String {
-        let l = &self.sv.luck;
+        let quill = self.tool == 1;
+        let l = if quill { &self.sv.quill } else { &self.sv.luck };
         let n = (self.sv.ot / DRAW).min(10);
         let many = n.max(2);
         let odds: String = ODDS.iter().map(|o| format!("{o}%")).chain(["Made".into()]).enumerate().map(|(i, o)| format!(r#"<span style="--k:{}"><i></i>{}<b class="num">{o}</b></span>"#, hex(TIER_COL[i]), TIERS[i])).collect();
-        let kinds: String = KINDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * GRADES; format!(r#"<span style="{}">{}{}<b class="num">{o}%</b></span>"#, col(i), pic(i), name(i)) }).collect();
-        format!(r#"<div class="comp">{COMPASS}<div><h3>The Compass</h3><p>{}</p></div></div><div class="row"><button class="btn gold" data-a="draw" data-n="1" {}>Draw 1<small class="num">{OT}{DRAW}</small></button><button class="btn gold" data-a="draw" data-n="{many}" {}>Draw {many}<small class="num">{OT}{}</small></button></div><dl class="facts"><dt>Blue or better</dt><dd class="num">within {}</dd><dt>Purple</dt><dd class="num">within {}</dd></dl><h3>Chances in each draw</h3><div class="odds">{odds}</div><div class="odds">{kinds}</div><p class="fine">Gold is never drawn, only made. Finish any song for 10 Overtones, won or lost. A rank cleared for the first time gives 10 more, a trial 50 more, your first weekly challenge each week 50, and Rebirth 200.</p>"#,
-            if l.pulls == 0 { "Five draws to welcome you. At least two will be Circles." } else if n == 0 { "Finish a song and you have another draw." } else { "Draws circles, lines, triangles, squares and pentagons." },
+        let kinds: String = if quill { notes::ODDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * notes::GRADES; format!(r#"<span><canvas data-n="{i}"></canvas>{}<b class="num">{o}%</b></span>"#, notes::spec(i).name) }).collect() } else { KINDS.iter().enumerate().map(|(i, o)| { let i = i as u8 * GRADES; format!(r#"<span style="{}">{}{}<b class="num">{o}%</b></span>"#, col(i), pic(i), name(i)) }).collect() };
+        let tool = |i: u8, svg: &str, name: &str, what: &str| format!(r#"<button class="toolc" data-a="tool" data-i="{i}" aria-pressed="{}">{svg}<b>{name}</b><span>{what}</span></button>"#, self.tool == i);
+        format!(r#"<div class="tools">{}{}</div><p style="margin-bottom:12px">{}</p><div class="row"><button class="btn gold" data-a="draw" data-n="1" {}>Draw 1<small class="num">{OT}{DRAW}</small></button><button class="btn gold" data-a="draw" data-n="{many}" {}>Draw {many}<small class="num">{OT}{}</small></button></div><dl class="facts"><dt>Blue or better</dt><dd class="num">within {}</dd><dt>Purple</dt><dd class="num">within {}</dd></dl><h3>Chances in each draw</h3><div class="odds">{odds}</div><div class="odds{}">{kinds}</div><p class="fine">Gold is never drawn, only made. Finish any song for 10 Overtones, won or lost. A rank cleared for the first time gives 10 more, a trial 50 more, your first weekly challenge each week 50, and Rebirth 200.</p>"#,
+            tool(0, COMPASS, "The Compass", "Draws shapes"), tool(1, QUILL, "The Quill", "Writes notes"),
+            if quill { if l.pulls == 0 { "Notes fight beside your shapes. The chorus sends them out." } else { "Six kinds of note for your bars." } } else if l.pulls == 0 { "Five draws to welcome you. At least two will be Circles." } else if n == 0 { "Finish a song and you have another draw." } else { "Circles, lines, triangles, squares and pentagons." },
             if n < 1 { "disabled" } else { "" }, if n < 2 { "disabled" } else { "" }, many * DRAW,
-            left(BLUE_BY, l.blue), left(PURPLE_BY, l.purple))
+            left(BLUE_BY, l.blue), left(PURPLE_BY, l.purple), if quill { " six" } else { "" })
+    }
+    pub fn draw_notes(&mut self, n: u32) {
+        if self.home.is_some() { return }
+        let got = self.sv.quill(n);
+        if got.is_empty() { return }
+        self.rewritten("");
+        self.cloud_soon();
+        let pic = |n: Note| format!(r#"<canvas data-n="{n}" aria-hidden="true"></canvas>"#);
+        let c = |n: Note| format!("--k:{}", hex(notes::col(n)));
+        let best = got.iter().copied().max_by_key(|n| (notes::grade(*n), notes::beats(*n))).unwrap();
+        let cells: String = got.iter().enumerate().map(|(k, i)| format!(r#"<span class="cell in" style="{};--d:{}ms">{}<b>{}</b></span>"#, c(*i), k * 130, pic(*i), notes::spec(*i).name)).collect();
+        let left = (self.sv.ot / DRAW).min(10);
+        let end = got.len() * 130;
+        let ready = self.sv.mergeable();
+        let again = if left > 0 { format!(r#"<button class="btn alt" data-a="draw" data-n="{left}">Draw {left} more<small class="num">{OT}{}</small></button>"#, left * DRAW) } else { String::new() };
+        self.show(Sheet::Reveal, &format!(r#"<div class="hd"><h2>The Quill</h2>{CLOSE}</div><div class="big in" style="{};--d:{end}ms">{}<b>{}</b><small>{}</small></div><div class="cells five">{cells}</div><div class="in" style="--d:{}ms">{}<div class="row" style="margin-top:14px"><button class="btn gold" data-a="tab" data-i="1">See your music{}</button>{again}</div></div>"#, c(best), pic(best), notes::title(best), match self.sv.notes[best as usize] { 1 => "Your first".into(), n => format!("You have {n}") }, end + 120, "", if ready > 0 { format!("<small>{ready} ready to raise</small>") } else { String::new() }));
+        self.cue(if notes::tier(best) >= 2 { Cue::Perfect } else { Cue::Buy }, -3);
+        // the new notes, as a little run
+        for (k, n) in got.iter().enumerate() { self.audio.note(5 + k as i32 % 8, notes::kind(*n), k as f64 * 0.13) }
     }
     pub fn draw_shapes(&mut self, n: u32) {
         if self.home.is_some() { return }

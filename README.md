@@ -15,6 +15,10 @@ Written in Rust, compiled to WebAssembly, drawn with WebGL2.
 
 Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overtones pay for draws of five simple shapes. Shapes combine through grey, green, blue and purple into nine perfect forms, which are only ever made, never drawn. Each takes 80 to 85 grey shapes' worth. Levels belong to the circles on the map, not to the shapes. Starlight also comes in every second a song plays: the map's number times the rank. `tests/forms.rs` plays whole campaigns to keep the pace: plenty of losing, never stuck.
 
+## Notes
+
+Six kinds of written note, drawn with the Quill and raised from grey to gold, fill up to four bars of four beats. Each quarter of the Chorus bar sends one of them up the staff in the rhythm it is written in, and a Chorus sends them all at once at double strength. A whole note is a wall, a half pushes back, a quarter strikes, eighths run, sixteenths swarm and a rest stuns.
+
 ## Layout
 
 | Path | What it is |
@@ -34,6 +38,7 @@ Players begin with one grey Circle. Songs pay Overtones, won or lost, and Overto
 | `src/app.rs` | Loading, timing, effects, heads-up display |
 | `src/ui.rs` | Menus and input |
 | `src/forms.rs`, `src/glyph.rs`, `src/studio.rs` | What can be collected, how it combines and is drawn, and the Studio |
+| `src/notes.rs` | The six notes, their grades and the bars they fit in |
 | `src/owner.rs` | The owner's page: players, and Overtones for testing. The server decides who sees it |
 | `src/audio.rs`, `src/save.rs` | Sound and progress |
 | `assets/maps.json`, `assets/weekly.json` | Beat maps for the setlist and the weekly songs (`examples/beatmap.rs` makes them) |

@@ -1,5 +1,6 @@
 //! Progress, kept in this browser.
 use crate::maps::STEP;
+use crate::notes::{self, Note, BARS, NOTES};
 use crate::weekly::{seed_for, week_of, Plant};
 use crate::sim::{fan_mult, fans_at, hire_cost, legacy, Crew, Tower, SLOTS};
 use crate::forms::{self, Item, Luck, DRAW, ITEMS, WELCOME};
@@ -26,10 +27,11 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub n: u64, /// how many of each shape are owned, on the map or not; empty in a save from before shapes were collected
     pub own: Vec<u32>, /// the level of each circle, 0 while it is closed. The shape standing there plays at it.
     pub lv: [u32; SLOTS], /// Overtones, which pay for draws, and the state of the dice
-    pub ot: u32, pub luck: Luck }
+    pub ot: u32, pub luck: Luck, /// how many of each note are owned, the bars they are written in, and the Quill's own dice
+    pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default() } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default() } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -69,6 +71,8 @@ impl Save {
         s.gyro = s.gyro.map(|g| g.min(3));
         if s.own.len() != ITEMS || s.own.iter().all(|n| *n == 0) { s.start_over() }
         if s.luck.dice == 0 { s.luck.dice = (chance() * u32::MAX as f64) as u32 | 1 }
+        if s.notes.len() != NOTES || s.notes.iter().all(|n| *n == 0) { s.first_note() }
+        if s.quill.dice == 0 { s.quill.dice = (chance() * u32::MAX as f64) as u32 | 1 }
         s.settle();
         while s.seed == 0 { s.seed = (chance() * u32::MAX as f64) as u32 }
         s.season();
@@ -127,9 +131,62 @@ impl Save {
         let o = std::mem::take(self);
         *self = Save { set: o.set, seed: o.seed, plant: o.plant, garden: o.garden, n: o.n, last: 0.0, ot: WELCOME, own: vec![0; ITEMS], ..Default::default() };
         self.own[forms::FIRST as usize] = 1;
+        self.first_note();
+    }
+    /// One grey quarter, already written down
+    fn first_note(&mut self) { (self.notes, self.bars) = (vec![0; NOTES], Default::default()); self.notes[notes::FIRST as usize] = 1; self.bars[0].push(notes::FIRST) }
+    /// How many of each note are written in a bar
+    pub fn written(&self) -> Vec<u32> { let mut b = vec![0; NOTES]; for n in self.bars.iter().flatten() { b[*n as usize] += 1 } b }
+    /// The bars that can be played on this map
+    pub fn music(&self) -> Vec<Vec<Note>> { self.bars[..notes::open(self.maps)].to_vec() }
+    /// Put a spare note at the end of a bar, if there is room
+    pub fn write(&mut self, bar: usize, n: Note) -> bool {
+        if bar >= notes::open(self.maps) || self.notes[n as usize] <= self.written()[n as usize] || notes::used(&self.bars[bar]) + notes::beats(n) > notes::BEATS { return false }
+        self.bars[bar].push(n);
+        true
+    }
+    pub fn unwrite(&mut self, bar: usize, at: usize) { if bar < BARS && at < self.bars[bar].len() { self.bars[bar].remove(at); } }
+    /// Fill the bars with the strongest notes, the long ones first so that they fit
+    pub fn compose(&mut self) {
+        let mut all: Vec<Note> = (0..NOTES).flat_map(|i| std::iter::repeat_n(i as Note, self.notes[i] as usize)).collect();
+        all.sort_by_key(|n| (std::cmp::Reverse(notes::grade(*n)), std::cmp::Reverse(notes::beats(*n))));
+        self.bars = Default::default();
+        for n in all { for b in 0..notes::open(self.maps) { if self.write(b, n) { break } } }
+    }
+    /// Raise a note. One taken out of a bar leaves its place to the new one, which is just as long.
+    pub fn merge(&mut self, n: Note, keep: bool) -> bool {
+        let Some(cost) = notes::spend(&self.notes, &self.written(), n, keep) else { return false };
+        let mut place = None;
+        for (p, k) in cost {
+            self.notes[p as usize] -= k;
+            while self.written()[p as usize] > self.notes[p as usize] {
+                let (b, i) = (0..BARS).rev().find_map(|b| self.bars[b].iter().rposition(|x| *x == p).map(|i| (b, i))).unwrap();
+                if p == n - 1 && place.is_none() { self.bars[b][i] = n; place = Some(b) } else { self.bars[b].remove(i); }
+            }
+        }
+        self.notes[n as usize] += 1;
+        if place.is_none() { for b in 0..notes::open(self.maps) { if self.write(b, n) { break } } }
+        true
+    }
+    /// Every raise there is to make, the lowest first. Returns how many.
+    pub fn merge_all(&mut self) -> u32 { let mut k = 0; while let Some(n) = { let w = self.written(); (0..NOTES as Note).filter(|n| notes::can(&self.notes, &w, *n)).min_by_key(|n| notes::grade(*n)) } { if !self.merge(n, true) { break } k += 1 } k }
+    pub fn mergeable(&self) -> usize { let w = self.written(); (0..NOTES as Note).filter(|n| notes::can(&self.notes, &w, *n)).count() }
+    pub fn quill(&mut self, n: u32) -> Vec<Note> {
+        if self.ot < n * DRAW { return vec![] }
+        self.ot -= n * DRAW;
+        let out: Vec<Note> = (0..n).map(|_| notes::draw(&mut self.quill)).collect();
+        for i in &out {
+            self.notes[*i as usize] += 1;
+            // an empty place is always worth filling
+            for b in 0..notes::open(self.maps) { if self.write(b, *i) { break } }
+        }
+        out
     }
     /// Make the map agree with what is owned and how far its circles have come
     pub fn settle(&mut self) {
+        let mut have = self.notes.clone();
+        have.resize(NOTES, 0);
+        for b in &mut self.bars { let mut room = notes::BEATS as i32; b.retain(|n| { let ok = (*n as usize) < NOTES && have[*n as usize] > 0 && room >= notes::beats(*n) as i32; if ok { have[*n as usize] -= 1; room -= notes::beats(*n) as i32 } ok }) }
         let mut left = self.own.clone();
         for (c, l) in self.crew.iter_mut().zip(&mut self.lv) {
             let Some(t) = c else { continue };

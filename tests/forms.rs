@@ -132,7 +132,9 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
     let mut seen = 0;
     let (mut at, mut mins) = (0usize, 0.0);
     for n in 1..=songs {
-        while !s.draw(1).is_empty() {}
+        // a third of the draws go to the Quill
+        while s.ot >= DRAW { if (s.luck.pulls + s.quill.pulls) % 3 == 2 { s.quill(1); } else { s.draw(1); } }
+        if std::env::var("DEAF").is_ok() { s.notes = vec![0; 48]; s.bars = Default::default(); } else { s.merge_all(); s.compose(); }
         // combine: everything for the form in sight, then plain merges once there are more shapes than circles
         loop {
             // the nearest three forms, new ones before seconds
@@ -159,6 +161,7 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
         shop(&mut s);
         s.place_best();
         let mut r = Run::new(RunConfig { map: g.map.clone(), layout: lay.clone(), rank, base: g.base, pay: g.pay, mult: s.mult(), heart: s.heart, gyro: s.gyro, collect: true });
+        r.music = s.music();
         let (mut t, mut got) = (0.0, 0.0);
         while t < g.map.dur { t += 5.0; r.advance(&s.crew, t.min(g.map.dur)); s.gold += r.earned - got; got = r.earned; shop(&mut s) }
         mins += g.map.dur / 60.0;
@@ -173,12 +176,76 @@ fn play(seed: u32, songs: usize, show: bool) -> Log {
             if at == un && un < 8 { s.un += 1 }
             s.gold += got * 0.25;
         } else { k.cur = (rank - 1).max(first) }
-        if show { println!("{n:3} {:5.0}m {:9} r{rank:<2} {} earned {:8.0} steady {:6.0}  circles {:2} lv {:3} heart {} power {:.3} ot {} best {} gold {}", mins, row[at].0, if win { "WIN " } else { "lose" }, got, r.steady * g.map.dur, s.hired(), s.lv.iter().max().unwrap(), s.heart, s.crew.iter().flatten().map(|c| c.power()).sum::<f64>(), s.ot, (0..ITEMS as u8).filter(|i| s.own[*i as usize] > 0).max_by(|a, b| power(*a).total_cmp(&power(*b))).map(title).unwrap(), s.perfects()) }
+        if show { println!("{n:3} {:5.0}m {:9} r{rank:<2} {} earned {:8.0} steady {:6.0}  circles {:2} lv {:3} heart {} power {:.3} ot {} best {} gold {}  notes {:2.0}% best {}", mins, row[at].0, if win { "WIN " } else { "lose" }, got, r.steady * g.map.dur, s.hired(), s.lv.iter().max().unwrap(), s.heart, s.crew.iter().flatten().map(|c| c.power()).sum::<f64>(), s.ot, (0..ITEMS as u8).filter(|i| s.own[*i as usize] > 0).max_by(|a, b| power(*a).total_cmp(&power(*b))).map(title).unwrap(), s.perfects(), r.by_gyro / (r.by_gyro + r.dealt.iter().sum::<f64>()).max(1.0) * 100.0, (0..48u8).filter(|n| s.notes[*n as usize] > 0).max_by_key(|n| gematria::notes::grade(*n)).map(gematria::notes::title).unwrap_or_default()) }
         let pf = s.perfects(); if pf > seen { seen = pf; log.perfect.push(n) }
         while s.gold > heart_cost(s.heart) * 4.0 { s.gold -= heart_cost(s.heart); s.heart += 1 }
+        loop { let have: u32 = s.gyro.iter().map(|g| *g as u32).sum(); let q = gematria::talents::gyro_cost(have); if have >= 9 || s.gold < q * 3.0 { break } let i = if s.gyro[0] == 0 { 0 } else { (0..3).min_by_key(|i| s.gyro[*i]).unwrap() }; s.gold -= q; s.gyro[i] += 1; }
         if let Some(to) = s.ready() { s.reborn(to, st[(at + 1) % (s.un + 1)].pay); log.reborn.push(n) }
         // after a loss try the next song along; after three, round again
         if !win || is_trial(rank) { at = (at + 1) % (s.un + 1) }
     }
     log
+}
+
+use gematria::notes::{self, Note};
+fn note(t: &str) -> Note { (0..48u8).find(|n| notes::title(*n) == t).unwrap_or_else(|| panic!("no {t}")) }
+#[test]
+fn notes_climb_to_gold() {
+    for n in 0..48u8 { if let Some((k, any)) = notes::recipe(n) { assert!(notes::power(n) > notes::power(n - 1) * k as f64 + any.map_or(0.0, |(g, m)| notes::power(g) * m as f64), "{}", notes::title(n)); assert_eq!(notes::kind(n), notes::kind(n - 1)) } }
+    let mut s = new();
+    assert_eq!(s.bars[0], [notes::FIRST]);
+    s.notes[note("Grey Quarter") as usize] = 3;
+    // the one in the bar is used, and the green one takes its place
+    assert!(s.merge(note("Green Quarter"), true));
+    assert_eq!(s.bars[0], [note("Green Quarter")]);
+    s.notes[note("Grey Rest") as usize] = 2;
+    assert!(s.merge(note("Green Quarter +1"), true));
+    assert_eq!(s.bars[0], [note("Green Quarter +1")]);
+    // a note of another kind is not torn out of a bar to raise this one
+    s.notes[note("Purple Half") as usize] = 1;
+    s.notes[note("Blue Half") as usize] = 2;
+    assert!(s.write(0, note("Blue Half")));
+    assert!(!s.merge(note("Purple Half +1"), true));
+    assert!(s.merge(note("Purple Half +1"), false));
+    s.notes[note("Purple Half +1") as usize] = 2;
+    assert!(s.merge(note("Golden Half"), true));
+}
+#[test]
+fn bars_hold_four_beats_and_open_with_the_maps() {
+    let mut s = new();
+    s.notes = vec![2; 48];
+    s.bars = Default::default();
+    assert!(s.write(0, note("Grey Half")) && s.write(0, note("Grey Rest")) && !s.write(0, note("Grey Whole")) && s.write(0, note("Grey Eighths")) && !s.write(0, note("Grey Quarter")));
+    assert!(!s.write(1, note("Grey Whole")));
+    s.maps = 2;
+    assert!(s.write(2, note("Grey Whole")) && !s.write(3, note("Grey Whole")));
+    assert!(s.write(1, note("Golden Whole")));
+    s.compose();
+    assert_eq!(s.music().len(), 3);
+    for b in s.music() { assert_eq!(notes::used(&b), 4); assert!(b.iter().all(|n| notes::gold(*n))) }
+    s.unwrite(0, 0);
+    s.notes = vec![0; 48];
+    s.settle();
+    assert!(s.bars.iter().all(|b| b.is_empty()));
+}
+#[test]
+fn the_chorus_sends_out_the_bars_in_order() {
+    let m: HashMap<String, BeatMap> = serde_json::from_str(include_str!("../assets/maps.json")).unwrap();
+    let go = |music: Vec<Vec<Note>>, gyro: [u8; 3]| {
+        let mut r = Run::new(RunConfig { map: Rc::new(m["dreaming"].clone()), layout: maps::build(0, false, 0), rank: 1, base: 8.0, pay: 1.0, mult: 1.0, heart: 900, gyro, collect: true });
+        r.music = music;
+        let mut c: Crew = [None; SLOTS];
+        for i in 0..6 { c[i] = Some(Tower::of(3, 12)) }
+        let (mut seen, mut t) = (vec![], 0.0);
+        while t < m["dreaming"].dur { t += 0.1; r.advance(&c, t); for e in r.events.drain(..) { if let GameEvent::March { note, first: true, .. } = e { seen.push(note) } } }
+        (seen, r.by_gyro)
+    };
+    let (w, q) = (note("Blue Whole"), note("Blue Quarter"));
+    let (a, hurt) = go(vec![vec![w], vec![q, q]], [0; 3]);
+    assert!(a.len() > 8 && a.starts_with(&[w, q, q]), "{a:?}");
+    assert!(hurt > 0.0);
+    assert!(go(vec![], [0; 3]).0.is_empty());
+    assert!(go(vec![vec![w], vec![q, q]], [3, 3, 3]).0.len() > a.len() * 2);
+    // every kind, grey and gold, does something
+    for k in 0..6u8 { for g in [0, 7] { let n = k * 8 + g; let (s, d) = go(vec![vec![n]], [0; 3]); assert!(!s.is_empty() && d > 0.0, "{}", notes::title(n)); println!("{:18} {d:9.0} a beat {:8.0}", notes::title(n), d / s.len() as f64 / notes::beats(n) as f64) } }
 }

@@ -3,7 +3,8 @@ use crate::sim::Shape;
 use js_sys::Reflect;
 use web_sys::*;
 
-pub enum Cue { Shot(Shape), Perfect, Clash, Tap, Leak, Buy, Chorus }
+pub enum Cue { Shot(Shape), Perfect, Clash, Tap, Leak, Buy, Chorus, /// a step of the scale, and which kind of note
+    Note(i32, u8) }
 pub struct Audio { pub el: HtmlAudioElement, ctx: Option<AudioContext>, music: Option<GainNode>, fx: Option<GainNode>, low: Option<BiquadFilterNode>, pub root: f64, pub scale: [f64; 5], voices: u32, last: i64, heard: f64 }
 
 const SILENCE: &str = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -73,6 +74,18 @@ impl Audio {
             o.stop_with_when(t + attack + decay + 0.02)
         })();
     }
+    /// One of the player's notes, `at` seconds from now
+    pub fn note(&self, pitch: i32, kind: u8, at: f64) {
+        use OscillatorType::*;
+        let k = pitch as i64;
+        let f = self.root * 2f64.powf((self.scale[k.rem_euclid(5) as usize] + 12.0 * k.div_euclid(5) as f64) / 12.0);
+        match kind {
+            0 => { self.tone(Sine, f / 2.0, at, 0.04, 1.5, 0.28, None); self.tone(Triangle, f, at, 0.06, 1.2, 0.08, None) }
+            1 => { self.tone(Triangle, f, at, 0.01, 0.8, 0.2, None); self.tone(Sine, f * 2.0, at, 0.01, 0.4, 0.05, None) }
+            5 => self.tone(Sine, f / 2.0, at, 0.12, 0.3, 0.1, Some(f / 3.0)),
+            _ => { self.tone(Triangle, f * 2.0, at, 0.004, 0.3, 0.17, None); self.tone(Sine, f * 4.0, at, 0.002, 0.12, 0.05, None) }
+        }
+    }
     /// `step` is the sixteenth being played; at most four notes sound on each
     pub fn cue(&mut self, c: Cue, step: i64) {
         use OscillatorType::*;
@@ -89,6 +102,7 @@ impl Audio {
         let n = |k: i64| self.root * 2f64.powf((self.scale[k.rem_euclid(5) as usize] + 12.0 * k.div_euclid(5) as f64) / 12.0);
         let w = [0, 2, 4, 3, 1, 4, 2, 5][(step >> 1).rem_euclid(8) as usize];
         match c {
+            Cue::Note(p, k) => self.note(p, k, 0.0),
             Cue::Shot(Shape::Merkaba) => self.tone(Sine, 130.0, 0.0, 0.003, 0.16, 0.5, Some(48.0)),
             Cue::Shot(Shape::Spiral) => self.tone(Triangle, n(5 + w), 0.0, 0.003, 0.14, 0.2, None),
             Cue::Shot(Shape::Vesica) => self.tone(Sawtooth, n(5 + w % 3 * 2), 0.0, 0.03, 0.32, 0.07, None),

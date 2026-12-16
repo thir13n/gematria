@@ -51,3 +51,20 @@ pub fn glyph(i: Item) -> Path {
     }
     p
 }
+/// A written note: its lines, then its heads (centre, filled or open). It fills a box about two units wide.
+pub fn note(kind: u8) -> (Path, Vec<(f32, f32, bool)>) {
+    const U: f32 = 1.0 / 30.0;
+    let mut p = Path::new();
+    let stem = |p: &mut Path, x: f32| { p.mv((x + 7.4) * U, 14.0 * U).ln((x + 7.4) * U, -20.0 * U); };
+    let head = |x: f32, y: f32, f: bool| (x * U, y * U, f);
+    match kind {
+        crate::notes::WHOLE => (p, vec![head(0.0, 2.0, false)]),
+        crate::notes::HALF => { stem(&mut p, -4.0); (p, vec![head(-4.0, 16.0, false)]) }
+        crate::notes::QUARTER => { stem(&mut p, -4.0); (p, vec![head(-4.0, 16.0, true)]) }
+        crate::notes::EIGHTHS => { for x in [-16.0, 8.0] { stem(&mut p, x) } for y in [-20.0, -18.0] { p.mv(-8.6 * U, y * U).ln(15.4 * U, y * U); } (p, vec![head(-16.0, 16.0, true), head(8.0, 16.0, true)]) }
+        crate::notes::SIXTEENTHS => { let xs = [-30.0, -14.0, 2.0, 18.0]; for x in xs { stem(&mut p, x) } for y in [-20.0, -18.5, -11.5, -10.0] { p.mv(-22.6 * U, y * U).ln(25.4 * U, y * U); } (p, xs.map(|x| head(x, 16.0, true)).to_vec()) }
+        _ => { p.mv(-4.0 * U, -22.0 * U).ln(6.0 * U, -8.0 * U).cubic(-3.0 * U, -1.0 * U, 0.0, 6.0 * U, 7.0 * U, 13.0 * U).cubic(-4.0 * U, 8.0 * U, -9.0 * U, 15.0 * U, 0.0, 23.0 * U); (p, vec![]) }
+    }
+}
+/// Half the width of a note's head; it is three quarters as tall and leans up to the right
+pub const HEAD: f32 = 8.4 / 30.0;

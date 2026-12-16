@@ -5,6 +5,7 @@ use crate::audio::{Audio, Cue};
 use crate::maps;
 use crate::gfx::{rgb, Col, Gfx, Path};
 use crate::forms;
+use crate::notes;
 use crate::save::{Bag, Save, RANK_OT, SONG_OT, TRIAL_OT, WEEK_OT};
 use crate::organic::{self, Bonus};
 use crate::weekly;
@@ -95,7 +96,8 @@ pub struct App {
     pub reborn: bool, density: f32, slow: f32,
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
-    pub sheet: Option<Sheet>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
+    pub sheet: Option<Sheet>, /// in the Studio: which tool draws, and which bar is being written
+    pub tool: u8, pub bar: usize, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
 /// Run something with the app; does nothing if it is already in use
@@ -130,7 +132,7 @@ pub fn boot() -> Result<(), JsValue> {
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
         cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
-        sheet: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
+        sheet: None, tool: 0, bar: 0, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
     ui::speed(a.sv.set.speed);
@@ -362,6 +364,7 @@ impl App {
         self.resize();
         let mut run = Run::new(RunConfig { map: s.map.clone(), layout: self.lay.clone(), rank, base, pay, mult: self.sv.mult(), heart: self.sv.heart, gyro: self.sv.gyro, collect: !s.week });
         run.auto_chorus = self.sv.set.chorus;
+        if !s.week { run.music = self.sv.music() }
         if s.week { run.climb = weekly::climb(gen); run.quick_chorus = twist == weekly::Twist::Chorus }
         self.run = Some(run);
         self.resize();
@@ -585,6 +588,8 @@ impl App {
                     if k.cost > 2.0 { self.float(x, y - 30.0, format!("+{}", fmt(pay.max(1.0))), gold, if boss { 46.0 } else { 26.0 }) }
                     if boss { self.shake = 1.0; self.banner("Cacophony resolved".into(), format!("+{} starlight", fmt(pay)), gold) }
                 }
+                GameEvent::March { note, pitch, first } => { self.cue(Cue::Note(pitch, notes::kind(note)), -9 - pitch as i64); if first { let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, rgb(notes::col(note)), 0.4) } }
+                GameEvent::Burst { x, y, r } => { self.ring(x as f32, y as f32, r as f32, GOLD, 0.45); self.spark(x as f32, y as f32, GOLD, 16, 320.0) }
                 GameEvent::Perfect => { self.cue(Cue::Perfect, -9); let h = self.lay.heart; self.ring(h.0 as f32, h.1 as f32, 190.0, GOLD, 0.4) }
                 GameEvent::Clash { x, y, spent } => {
                     let (x, y) = (x as f32, y as f32);
@@ -850,6 +855,16 @@ impl App {
         }
         // the perfect ones, coming the other way
         for p in &run.perfects {
+            if let Some(n) = p.note {
+                let c = rgb(notes::col(n));
+                if notes::kind(n) != notes::WHOLE { for j in 1..7 { let q = lay.at(p.track, (p.d + j as f64 * 0.007 / lay.pace / lay.pace).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 9.0 - j as f32, c.a(0.45 * (1.0 - j as f32 / 7.0))) } }
+                g.push();
+                g.translate(p.x as f32, p.y as f32 - 4.0 * beat);
+                g.scale(big, big);
+                self.art.marcher(g, n, (p.power / p.max) as f32, if calm { 0.0 } else { t });
+                g.pop();
+                continue;
+            }
             for j in 1..9 { let q = lay.at(p.track, (p.d + j as f64 * 0.007 / lay.pace / lay.pace).min(1.0)); g.disc(q.0 as f32, q.1 as f32, 11.0 - j as f32, GOLD.a(0.5 * (1.0 - j as f32 / 9.0))) }
             g.push();
             g.translate(p.x as f32, p.y as f32 - 4.0 * beat);
@@ -1012,7 +1027,7 @@ impl App {
         self.put("w2", format!("{} left", mmss(self.song.map.dur - self.sim_time())));
         let steady = self.run.as_ref().map_or(0.0, |r| r.steady);
         self.put("gs", if steady > 0.0 { format!("+{}/s", fmt(steady)) } else { String::new() });
-        ui::dot("bStu", self.home.is_none() && (self.sv.ot >= forms::DRAW || self.sv.makeable()));
+        ui::dot("bStu", self.home.is_none() && (self.sv.ot >= forms::DRAW || self.sv.makeable() || self.sv.mergeable() > 0));
         self.put("w1", s);
         ui::shown("bReb", !self.song.week && self.sv.ready().is_some());
         self.refresh_prices();

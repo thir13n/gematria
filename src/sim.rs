@@ -1,4 +1,5 @@
 //! The rules of the game. No drawing, no audio, no browser: driven only by song time, so whole songs can be replayed in tests.
+use crate::notes::{self, Note};
 use crate::analysis::BeatMap;
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -376,9 +377,15 @@ pub struct Foe { pub id: u32, pub kind: FoeKind, pub track: usize, pub hp: f64, 
 struct Hit { t: f64, foe: u32, d: f64, band: i32, slot: Option<usize>, attack: Attack, by: Option<Tower> }
 /// A clean note from the Ophanim, running the staff backwards. It spends its power on whatever it meets.
 #[derive(Clone, Debug)]
-pub struct Perfect { pub id: u32, pub track: usize, pub d: f64, pub x: f64, pub y: f64, pub power: f64, pub max: f64 }
+pub struct Perfect { pub id: u32, pub track: usize, pub d: f64, pub x: f64, pub y: f64, pub power: f64, pub max: f64, /// which of the player's notes it is; none in a challenge
+    pub note: Option<Note>, /// enemies already run through or silenced, and beats it has stood still
+    met: Vec<u32>, stood: f64 }
 #[derive(Clone, Debug)]
 pub enum GameEvent {
+    /// One of the player's notes set out: what, and which step of the scale it sounds
+    March { note: Note, pitch: i32, first: bool },
+    /// A golden sixteenth burst
+    Burst { x: f64, y: f64, r: f64 },
     /// `r` is the reach or blast radius after talents; `both` sends a beam each way
     Fire { slot: usize, shape: Shape, to: Vec<(u32, f64, f64)>, r: f64, both: bool },
     Perfect, Clash { x: f64, y: f64, spent: bool },
@@ -390,6 +397,8 @@ pub struct RunConfig { pub map: Rc<BeatMap>, pub layout: Rc<Layout>, pub rank: u
     pub collect: bool }
 /// Damage in the main game is shown this many times larger, so that a grey Circle still does something
 pub const SHOWN: f64 = 64.0;
+/// Damage in one beat of a golden note, beside a level 1 shape
+const NOTE: f64 = 90.0;
 /// How strong a collection the notes at a rank are made for, beside a full set of perfect forms
 /// On later maps this eases for a while, because the first few perfect forms take longest to come.
 pub fn expected(rank: u32) -> f64 { 0.3 * 1.08f64.powi(rank as i32 - 1).min(3.3) * 1.02f64.powi((rank as i32 - 17).max(0)) / [1.0, 1.0, 3.0, 5.0, 8.0, 10.0][crate::maps::step(rank).min(5) as usize] }
@@ -397,7 +406,8 @@ pub fn expected(rank: u32) -> f64 { 0.3 * 1.08f64.powi(rank as i32 - 1).min(3.3)
 fn climb_in(rank: u32) -> f64 { 1.8f64.powi(((rank - 1) % crate::maps::STEP) as i32) / if is_trial(rank) { 12.0 } else { 1.0 } }
 pub struct Run {
     /// how much tougher each wave is than the one before, 1 outside challenges; and points scored
-    pub climb: f64, pub score: f64, pub quick_chorus: bool,
+    pub climb: f64, pub score: f64, pub quick_chorus: bool, /// the bars the Chorus sends out, and what is on its way: beat due, note, strength, pitch, first part, lane
+    pub music: Vec<Vec<Note>>, collect: bool, march: Vec<(f64, Note, f64, i32, bool, usize)>, sent_bars: usize,
     pub map: Rc<BeatMap>, pub plan: Plan, pub lay: Rc<Layout>, pub rank: u32, mult: f64, /// damage as shown
     big: f64, /// starlight a second that comes in whatever happens, and how much of `earned` was that
     pub steady: f64, hp_k: f64, pay_k: f64,
@@ -414,7 +424,7 @@ impl Run {
     pub fn new(c: RunConfig) -> Self {
         let hp = 20.0 + 6.0 * (c.heart as f64 - 1.0);
         let big = if c.collect { SHOWN } else { 1.0 };
-        Self { big, steady: if c.collect { crate::forms::steady(crate::maps::step(c.rank) + 1, c.rank) } else { 0.0 }, climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank) * if c.collect { SHOWN * expected(c.rank) * climb_in(c.rank) } else { 1.0 }, lay: c.layout, pay_k: c.pay * purse(c.rank) * if c.collect { 0.5 } else { 1.0 },
+        Self { music: vec![], collect: c.collect, march: vec![], sent_bars: 0, big, steady: if c.collect { crate::forms::steady(crate::maps::step(c.rank) + 1, c.rank) } else { 0.0 }, climb: 1.0, score: 0.0, quick_chorus: false, plan: plan(&c.map, crate::maps::step(c.rank), is_trial(c.rank)), map: c.map, rank: c.rank, mult: c.mult, hp_k: c.base * c.layout.ease * grit(c.rank) * if c.collect { SHOWN * expected(c.rank) * climb_in(c.rank) } else { 1.0 }, lay: c.layout, pay_k: c.pay * purse(c.rank) * if c.collect { 0.5 } else { 1.0 },
             hp, max_hp: hp, foes: vec![], hits: vec![], t: 0.0, bi: 0, pos: 0.0, speed: 1, clock: 0.0, beat: 0.0, at: -1.0, step: -1, events: vec![], kills: 0, earned: 0.0, meter: 0.0, chorus: 0, auto_chorus: true, broken: false,
             next_id: 0, lane: 0, sent: 0, wave: None, combo: 0, best: 0, dealt: [0.0; SLOTS], last_tap: -1.0, gyro: c.gyro, perfects: vec![], due: vec![], filled: 0.0, by_gyro: 0.0, streak: [(0, 0); SLOTS], shots: [0; SLOTS] }
     }
@@ -481,22 +491,28 @@ impl Run {
         let pulse = 0.45 + 1.65 * (-ph * 3.0).exp();
         let lay = self.lay.clone();
         let mut leaks = vec![];
+        let walls: Vec<(usize, f64)> = self.perfects.iter().filter(|p| p.note.is_some_and(|n| notes::kind(n) == notes::WHOLE)).map(|p| (p.track, p.d)).collect();
+        let safe = self.perfects.iter().any(|p| p.note.is_some_and(|n| notes::kind(n) == notes::WHOLE && notes::gold(n)));
         for f in &mut self.foes {
             f.slow = (f.slow - dt).max(0.0);
             f.flash = (f.flash - dt * 6.0).max(0.0);
             f.hold = (f.hold - dt).max(0.0);
+            let was = f.d;
             f.d += dt / (f.kind.spec().beats * lay.pace * bl) * pulse * match lay.mark(f.x, f.y) { Some(MarkKind::Fermata) => 0.6, Some(MarkKind::Accent) => 1.5, None => 1.0 } * if f.hold > 0.0 { 0.0 } else if f.slow > 0.0 { f.drag } else { 1.0 };
+            // a whole note on the path lets nothing by
+            if let Some(w) = walls.iter().filter(|w| w.0 == f.track && w.1 > was).map(|w| w.1).reduce(f64::min) { f.d = f.d.min(w - 0.006).max(was.min(f.d)) }
             (f.x, f.y) = lay.at(f.track, f.d);
             if f.d >= 1.0 { f.dead = true; leaks.push(f.kind.spec().dmg) }
         }
         for d in leaks {
             if self.broken { continue }
+            if safe { self.emit(GameEvent::Leak); continue }
             self.hp -= d;
             self.combo = 0;
             self.emit(GameEvent::Leak);
             if self.hp <= 0.0 { self.hp = 0.0; self.broken = true; self.emit(GameEvent::Broken) }
         }
-        self.duel(crew, dt / (PERFECT_BEATS * lay.pace * bl), bl);
+        if self.collect { self.parade(crew, dt, dt / (PERFECT_BEATS * lay.pace * bl), bl) } else { self.duel(crew, dt / (PERFECT_BEATS * lay.pace * bl), bl) }
         while self.step < st { self.step += 1; if self.step >= 0 { self.play(crew, (at * 4.0).floor() as i64) } }
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hits).into_iter().partition(|h| h.t <= self.clock);
         self.hits = rest;
@@ -675,12 +691,118 @@ impl Run {
     fn fill(&mut self, v: f64) {
         let was = self.meter;
         self.meter = (self.meter + v).min(100.0);
-        if self.gyro[0] == 0 || self.broken { return }
+        if self.broken { return }
+        if self.collect {
+            // each quarter of the bar sends one of the player's bars, in order
+            self.filled += self.meter - was;
+            let every = 25.0 / [1.0, 1.25, 1.6, 2.2][self.gyro[0].min(3) as usize];
+            while self.filled >= every { self.filled -= every; let b = self.sent_bars % notes::BARS; self.sent_bars += 1; self.strike_up(b, 1.0, 0.0) }
+            return;
+        }
+        if self.gyro[0] == 0 { return }
         self.filled += self.meter - was;
         let every = [100.0, 25.0, 16.0, 10.0][self.gyro[0].min(3) as usize];
         while self.filled >= every { self.filled -= every; self.release(if self.gyro[2] >= 2 { 2 } else { 1 }) }
     }
     fn release(&mut self, n: usize) { let from = self.due.iter().copied().fold(self.clock, f64::max); for i in 0..n { self.due.push(from + 0.22 * (i + 1) as f64) } }
+    /// Send a bar out on the beat, in the rhythm it is written in
+    fn strike_up(&mut self, bar: usize, force: f64, late: f64) {
+        let Some(b) = self.music.get(bar).filter(|b| !b.is_empty()).cloned() else { return };
+        let start = self.beat.floor() + 1.0 + late;
+        let mut at = 0.0;
+        for n in &b {
+            for (k, p) in notes::parts(*n).iter().enumerate() { self.march.push((start + at + p, *n, force, notes::pitch(bar, at + p), k == 0, bar)) }
+            at += notes::beats(*n) as f64;
+        }
+        // Harmony: the strongest note comes back after the last
+        if self.gyro[2] >= 2 { let n = *b.iter().max_by_key(|n| (notes::grade(**n), notes::beats(**n))).unwrap(); for (k, p) in notes::parts(n).iter().enumerate() { self.march.push((start + at + p, n, force, notes::pitch(bar, at + p), k == 0, bar)) } }
+    }
+    /// The player's notes set out on their beats, run up the staff and do what they do
+    fn parade(&mut self, crew: &Crew, dt: f64, step: f64, bl: f64) {
+        let now = self.beat;
+        let (out, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.march).into_iter().partition(|m| m.0 <= now);
+        self.march = rest;
+        let lanes = self.lay.tracks.len();
+        for (_, n, force, pitch, first, bar) in out {
+            if self.broken { continue }
+            let top = crew.iter().flatten().map(|c| c.lvl).max().unwrap_or(1);
+            let toll = [1.0, 1.4, 2.0, 2.8][self.gyro[1].min(3) as usize];
+            let share = notes::beats(n) as f64 / notes::parts(n).len() as f64 * if notes::kind(n) == notes::WHOLE { 1.2 } else { 1.0 };
+            let power = NOTE * self.big * notes::power(n) * lvl_dmg(top) * self.mult * toll * share * force;
+            let worst = self.foes.iter().filter(|f| !f.dead).max_by(|a, b| a.d.total_cmp(&b.d)).map_or(0, |f| f.track);
+            let track = (worst + bar) % lanes;
+            let (x, y) = self.lay.at(track, 1.0);
+            self.next_id += 1;
+            self.perfects.push(Perfect { id: self.next_id, track, d: 1.0, x, y, power, max: power, note: Some(n), met: vec![], stood: 0.0 });
+            self.emit(GameEvent::March { note: n, pitch, first });
+        }
+        let slows = self.gyro[2] > 0;
+        let ticked = (now - dt / bl).floor() < now.floor();
+        let mut ps = std::mem::take(&mut self.perfects);
+        for p in &mut ps {
+            let n = p.note.unwrap_or(notes::FIRST);
+            let gold = notes::gold(n);
+            let was = p.d;
+            if notes::kind(n) == notes::WHOLE {
+                // walks out, stops where it meets something or well down the path, and strikes on every beat
+                let close: Vec<usize> = (0..self.foes.len()).filter(|&i| { let f = &self.foes[i]; !f.dead && f.track == p.track && f.d <= p.d && f.d > p.d - 0.03 }).collect();
+                if close.is_empty() && p.d > 0.42 { p.d -= step * 0.8 } else { p.stood += dt / bl }
+                (p.x, p.y) = self.lay.at(p.track, p.d);
+                if ticked && p.stood > 0.0 {
+                    let each = p.max * 0.07;
+                    for i in close.into_iter().take(5) {
+                        let d = each.min(self.foes[i].hp).min(p.power);
+                        if d <= 0.0 { continue }
+                        // it wears down no faster than it strikes
+                        p.power -= d * 0.8;
+                        if slows { self.foes[i].slow = self.foes[i].slow.max(1.5 * bl.max(0.4)) }
+                        self.by_gyro += d;
+                        let (x, y) = (self.foes[i].x, self.foes[i].y);
+                        self.hurt(i, d + 1e-9, false, Attack::Tap, None, crew);
+                        self.emit(GameEvent::Clash { x, y, spent: false });
+                    }
+                }
+                // even a wall grows tired
+                if p.stood > 32.0 { p.power = 0.0 }
+                continue;
+            }
+            p.d -= step * match notes::kind(n) { notes::EIGHTHS => 1.8, notes::HALF => 0.85, notes::REST => 1.2, _ => 1.0 };
+            (p.x, p.y) = self.lay.at(p.track, p.d);
+            while p.power > 0.0 {
+                let Some(i) = (0..self.foes.len()).filter(|&i| { let f = &self.foes[i]; !f.dead && f.track == p.track && !p.met.contains(&f.id) && f.d <= was + 0.004 && f.d >= p.d - 0.012 }).max_by(|&a, &b| self.foes[a].d.total_cmp(&self.foes[b].d)) else { break };
+                let (id, x, y, hp, boss) = { let f = &self.foes[i]; (f.id, f.x, f.y, f.hp, f.kind == FoeKind::Cacophony) };
+                if slows { let f = &mut self.foes[i]; f.slow = f.slow.max(1.5 * bl.max(0.4)) }
+                let d = match notes::kind(n) {
+                    // passes through, leaving silence behind it
+                    notes::REST => {
+                        p.met.push(id);
+                        if !boss || gold { let f = &mut self.foes[i]; f.hold = f.hold.max(if boss { 1.0 } else { 1.4 + 0.25 * notes::tier(n) as f64 }) }
+                        let d = (p.max * 0.25).min(p.power);
+                        p.power -= d;
+                        d
+                    }
+                    notes::EIGHTHS if gold && p.met.is_empty() => { p.met.push(id); p.power }
+                    notes::QUARTER if gold => { let d = (p.power * 2.0).min(hp); p.power -= d / 2.0; d }
+                    _ => { let d = p.power.min(hp); p.power -= d; d }
+                };
+                if notes::kind(n) == notes::HALF {
+                    let back = 0.05 / self.lay.pace;
+                    for f in self.foes.iter_mut().filter(|f| !f.dead && f.track == p.track && (gold || f.id == id)) { f.d = (f.d - back / if f.kind == FoeKind::Cacophony { 4.0 } else { 1.0 }).max(0.006) }
+                }
+                self.by_gyro += d.min(hp);
+                self.hurt(i, d + 1e-9, false, Attack::Tap, None, crew);
+                if notes::kind(n) == notes::SIXTEENTHS {
+                    let spent = p.power <= 0.0;
+                    let (r, share) = if gold && spent { (170.0, p.max * 0.8) } else { (95.0, d * 0.4) };
+                    if gold && spent { self.emit(GameEvent::Burst { x, y, r }) }
+                    for j in 0..self.foes.len() { let f = &self.foes[j]; if !f.dead && f.id != id && (f.x - x).hypot(f.y - y) < r { self.by_gyro += share.min(f.hp); self.hurt(j, share, false, Attack::Tap, None, crew) } }
+                }
+                self.emit(GameEvent::Clash { x, y, spent: p.power <= 0.0 });
+            }
+        }
+        ps.retain(|p| p.power > p.max * 0.004 && p.d > 0.0);
+        self.perfects = ps;
+    }
     /// Perfect notes set out, run up the staff, and contest every malformed note they meet
     fn duel(&mut self, crew: &Crew, step: f64, bl: f64) {
         let t = self.clock;
@@ -697,7 +819,7 @@ impl Run {
             let track = (worst + self.sent) % n;
             self.sent = (self.sent + 1) % n;
             let (x, y) = self.lay.at(track, 1.0);
-            self.perfects.push(Perfect { id: self.next_id, track, d: 1.0, x, y, power, max: power });
+            self.perfects.push(Perfect { id: self.next_id, track, d: 1.0, x, y, power, max: power, note: None, met: vec![], stood: 0.0 });
             self.emit(GameEvent::Perfect);
         }
         let mut ps = std::mem::take(&mut self.perfects);
@@ -727,7 +849,9 @@ impl Run {
         if self.meter < 100.0 || self.chorus > 0 { return false }
         self.meter = 0.0;
         self.chorus = 12;
-        if self.gyro[0] > 0 && self.gyro[2] >= 3 && !self.broken { self.release(5) }
+        // everything at once, and twice as strong
+        if self.collect && !self.broken { for b in 0..notes::BARS { self.strike_up(b, 2.0, 0.0); if self.gyro[2] >= 3 { self.strike_up(b, 2.0, notes::BEATS as f64) } } }
+        if !self.collect && self.gyro[0] > 0 && self.gyro[2] >= 3 && !self.broken { self.release(5) }
         self.emit(GameEvent::Chorus);
         true
     }

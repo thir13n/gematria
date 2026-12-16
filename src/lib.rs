@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod forms;
 pub mod maps;
+pub mod notes;
 pub mod organic;
 pub mod save;
 pub mod sim;

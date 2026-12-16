@@ -146,7 +146,8 @@ pub const ODDS: [u32; 4] = [80, 15, 4, 1];
 /// And which shape, out of 100
 pub const KINDS: [u32; 5] = [40, 18, 18, 12, 12];
 impl Luck {
-    pub fn draw(&mut self) -> Item {
+    /// Which kind, and how good: 0 grey to 3 purple
+    pub fn roll(&mut self, kinds: &[u32]) -> (u8, usize) {
         self.pulls += 1;
         let mut r = Rng::new(self.dice);
         let (a, b, next) = (r.next() * 100.0, r.next() * 100.0, r.next());
@@ -157,11 +158,15 @@ impl Luck {
         let mut g = pick(a, &ODDS);
         if self.blue >= BLUE_BY { g = g.max(2) }
         if self.purple >= PURPLE_BY { g = 3 }
-        let mut k = pick(b, &KINDS) as u8;
-        // two circles in the welcome, which with the first make a green one
-        if self.pulls == 2 || self.pulls == 4 { (k, g) = (CIRCLE, 0) }
         if g >= 2 { self.blue = 0 }
         if g == 3 { self.purple = 0 }
+        (pick(b, kinds) as u8, g)
+    }
+    pub fn draw(&mut self) -> Item {
+        // two circles in the welcome, which with the first make a green one
+        let was = (self.blue, self.purple);
+        let (mut k, mut g) = self.roll(&KINDS);
+        if self.pulls == 2 || self.pulls == 4 { (k, g) = (CIRCLE, 0); (self.blue, self.purple) = (was.0 + 1, was.1 + 1) }
         s(k, [0, 1, 3, 5][g])
     }
 }

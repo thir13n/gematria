@@ -63,4 +63,10 @@ pub const GYRO: [Branch; 3] = [
     b("Resonance", "Perfect notes are 1.8 times as strong", "3.2 times as strong", "5.8 times as strong"),
     b("Harmony", "Perfect notes slow whatever they meet", "They travel in pairs", "A chorus opens with five more"),
 ];
+/// What the same branches do for an army of the player's own notes
+pub const ARMY: [Branch; 3] = [
+    b("Perfect pitch", "Your bars set out 1.25 times as often as the chorus fills", "1.6 times as often", "2.2 times as often"),
+    b("Resonance", "Your notes are 1.4 times as strong", "Twice as strong", "2.8 times as strong"),
+    b("Harmony", "Your notes slow whatever they meet", "The strongest note of each bar comes back after the last", "A chorus plays every bar twice"),
+];
 pub fn gyro_cost(bought: u32) -> f64 { (120.0 * 2.6f64.powi(bought as i32)).ceil() }

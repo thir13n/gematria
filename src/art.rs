@@ -375,6 +375,32 @@ impl Art {
         g.stroke(&f, 3.6, Col::WHITE, 0.0);
         g.pop();
     }
+    /// One of the player's notes on the march, in the colour of how far it has come, ringed by the strength it has left
+    pub fn marcher(&self, g: &mut Gfx, n: crate::notes::Note, left: f32, t: f32) {
+        use crate::{glyph, notes};
+        let c = rgb(notes::col(n));
+        let k = notes::kind(n);
+        // runners and swarms travel one head at a time
+        let (z, look) = match k { notes::WHOLE => (46.0, notes::WHOLE), notes::HALF => (36.0, notes::HALF), notes::EIGHTHS => (27.0, notes::QUARTER), notes::SIXTEENTHS => (19.0, notes::QUARTER), _ => (32.0, k) };
+        g.push();
+        g.glow(0.0, 0.0, z * 2.1, c, if notes::gold(n) { 0.6 } else { 0.35 });
+        g.disc(0.0, 0.0, z, INK.a(0.82));
+        let mut p = Path::new();
+        p.arc(0.0, 0.0, z * 1.04, -FRAC_PI_2, -FRAC_PI_2 + TAU * left.clamp(0.02, 0.9999));
+        g.stroke(&p, if k == notes::WHOLE { 6.0 } else { 3.4 }, c, 0.7);
+        if k == notes::WHOLE { g.stroke(Path::new().poly(6, z * 1.28, t * 0.4, 0.0, 0.0), 2.2, c.a(0.6), 0.3) }
+        let (mut p, heads) = glyph::note(look);
+        let s = z * 0.92;
+        for q in p.subs.iter_mut().flatten() { *q = (q.0 * s, q.1 * s) }
+        g.stroke(&p, (z * 0.1).max(2.6), Col::WHITE, 0.3);
+        for (x, y, full) in heads {
+            g.push(); g.translate(x * s, y * s); g.rotate(-0.38); g.scale(1.0, 0.75);
+            let r = glyph::HEAD * s * if look == notes::WHOLE { 1.5 } else { 1.15 };
+            if full { g.disc(0.0, 0.0, r, Col::WHITE) } else { g.stroke(Path::new().circ(0.0, 0.0, r), z * 0.11, Col::WHITE, 0.3) }
+            g.pop();
+        }
+        g.pop();
+    }
     /// Each tower throws its own small shape
     #[allow(clippy::too_many_arguments)]
     pub fn shot(&self, g: &mut Gfx, s: Shape, c: Col, x: f32, y: f32, z: f32, rot: f32) {
