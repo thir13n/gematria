@@ -155,7 +155,7 @@ impl App {
         sv.keep();
         self.own(s.rev);
         self.cloud.sent = s.heard;
-        if self.title { self.sv = sv; crate::ui::start_label(&self.sv); self.vault_sync() } else { self.wiped = true; let _ = window().location().reload(); }
+        if self.title { self.sv = sv; crate::forms::wear(self.sv.skin); crate::ui::start_label(&self.sv); self.vault_sync() } else { self.wiped = true; let _ = window().location().reload(); }
     }
     /// Save to the account. `last` is for when the page may be about to go.
     pub fn push(&mut self, last: bool) {

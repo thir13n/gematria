@@ -78,7 +78,8 @@ struct Prog { p: WebGlProgram, u: HashMap<&'static str, WebGlUniformLocation> }
 pub struct Gfx {
     gl: GL, pub canvas: HtmlCanvasElement, scene: Prog, down: Prog, up: Prog, comp: Prog, vao: WebGlVertexArrayObject, empty: WebGlVertexArrayObject, buf: WebGlBuffer,
     atlas: WebGlTexture, glyphs: HashMap<(char, bool), Glyph>, main: Option<Target>, mips: Vec<Target>,
-    data: Vec<u32>, clips: Vec<(usize, [f32; 4])>, m: Mat, stack: Vec<(Mat, f32)>, pub alpha: f32, pub w: f32, pub h: f32,
+    data: Vec<u32>, clips: Vec<(usize, [f32; 4])>, m: Mat, stack: Vec<(Mat, f32)>, pub alpha: f32, pub w: f32, pub h: f32, /// while set, every line takes its colour from where it falls between three: centre, radius, colours
+    dye: Option<(f32, f32, f32, [Col; 3])>,
 }
 
 const VS: &str = r#"#version 300 es
@@ -156,7 +157,7 @@ impl Gfx {
             gl.vertex_attrib_divisor(i, 1);
         }
         let atlas = gl.create_texture().ok_or("texture")?;
-        Ok(Self { gl, canvas, scene, down, up, comp, vao, empty, buf, atlas, glyphs: HashMap::new(), main: None, mips: vec![], data: Vec::with_capacity(WORDS * 16000), clips: vec![], m: Mat::ID, stack: vec![], alpha: 1.0, w: 0.0, h: 0.0 })
+        Ok(Self { gl, canvas, scene, down, up, comp, vao, empty, buf, atlas, glyphs: HashMap::new(), main: None, mips: vec![], data: Vec::with_capacity(WORDS * 16000), clips: vec![], m: Mat::ID, stack: vec![], alpha: 1.0, w: 0.0, h: 0.0 , dye: None})
     }
     pub fn lost(&self) -> bool { self.gl.is_context_lost() }
 
@@ -249,10 +250,20 @@ impl Gfx {
         let hw = lw * 0.5 * self.k();
         // most of a zooming backdrop is off screen
         if a.max(p) < -hw || b.max(q) < -hw || a.min(p) > self.w + hw || b.min(q) > self.h + hw { return }
+        let c = match self.dye {
+            Some((x, y, r, k)) if (a, b) != (p, q) => {
+                let u = (((a + p) / 2.0 - x + (b + q) / 2.0 - y) / (r * 2.4) + 0.5).clamp(0.0, 1.0) * 2.0;
+                let (from, to, u) = if u < 1.0 { (k[0], k[1], u) } else { (k[1], k[2], u - 1.0) };
+                Col { r: from.r + (to.r - from.r) * u, g: from.g + (to.g - from.g) * u, b: from.b + (to.b - from.b) * u, a: c.a }
+            }
+            _ => c,
+        };
         let d = self.density();
         self.inst([a * d, b * d, p * d, q * d, 0.0, 0.0, hw * d, core], [c.pack(self.alpha), (c.a * self.alpha < 0.97 && (a, b) != (p, q)) as u32, 0, CAPSULE]);
     }
     #[inline] fn density(&self) -> f32 { self.main.as_ref().map_or(1.0, |m| m.w as f32 / self.w) }
+    /// Dye every line drawn from here on, across a circle of this size round where we are. None stops it.
+    pub fn dye(&mut self, r: f32, c: Option<[Col; 3]>) { let (x, y) = self.m.ap(0.0, 0.0); self.dye = c.map(|c| (x, y, r * self.k(), c)) }
     pub fn disc(&mut self, x: f32, y: f32, r: f32, c: Col) { self.seg(x, y, x, y, r * 2.0, c, 0.0) }
     pub fn glow(&mut self, x: f32, y: f32, r: f32, c: Col, a: f32) { self.haze(x, y, r, c, a, 0.0) }
     /// `cover` 0 adds light; 1 paints over

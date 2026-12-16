@@ -125,6 +125,9 @@ if ((await new Player().post('google')).client === 'test-client') {
   const o = new Player(); const j = await o.join('owner_test');
   if (j.status === 200) {
     is('owner: known by name', [(await o.post('state')).owner, !!(await o.post('vault', { device: o.device })).vault && (await o.post('grant', { n: 100 })).vault.ot, (await o.post('grant', { n: -5 })).status, (await o.post('grant', { n: 1e9 })).status], [true, 150, 400, 400]);
+    await o.post('grant', { n: 2000 });
+    r = await o.post('vault', { device: o.device, ops: [{ n: 1, t: 'skin', id: 4 }, { n: 2, t: 'skin', id: 4 }, { n: 3, t: 'skin', id: 27 }, { n: 4, t: 'skin', id: 26 }, { n: 5, t: 'skin', id: 0 }] }); is('skins: once each, and only for what they cost', [r.vault.skins, r.vault.ot, r.refused], [[4, 26], 150, 3]);
+    is('skins: kept when starting over', [(await o.post('erase', { device: o.device })).rev > 0, (await o.post('vault', { device: o.device })).vault.skins], [true, [4, 26]]);
     const l = await o.post('owner'), cat = l.players.find(x => x.name === N('Cat')); is('owner: the list', [l.count >= 2, cat.map, cat.rank, cat.perfect, cat.draws], [true, 2, 7, 1, 12]); is('owner: nothing secret', Object.keys(cat).sort().join(), 'at,draws,made,map,name,perfect,rank');
     await o.post('name', { name: N('Olive') }); is('owner: by id, whatever the name', (await o.post('state')).owner, true);
     const x = new Player(); await x.join('owner_test'); is('owner: the name alone is not enough', (await x.post('state')).owner, false);

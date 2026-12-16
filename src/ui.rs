@@ -10,9 +10,10 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Note(u8), Reveal, Owner }
+pub enum Sheet { Slot(usize), Hire { slot: usize, swap: bool }, Gyro, Setlist, Pause, Rebirth, Results, Week, Poster, Account, Gate, Studio(u8), Item(Item), Skins, Note(u8), Reveal, Owner }
 pub struct Port { pub canvas: HtmlCanvasElement, pub ctx: CanvasRenderingContext2d, pub w: f32, pub h: f32, /// None is the Ophanim
-    pub item: Option<Item>, pub lvl: u32, pub tal: [u8; 3] }
+    pub item: Option<Item>, /// shown in this skin, whatever it wears
+    pub skin: Option<u8>, pub lvl: u32, pub tal: [u8; 3] }
 
 // ---- small DOM helpers ----
 pub fn doc() -> Document { window().document().unwrap() }
@@ -100,6 +101,32 @@ fn still(c: &HtmlCanvasElement, i: Item) {
     x.set_shadow_color(&col);
     x.set_shadow_blur(r * 0.16 * d);
     x.set_line_width((r * 0.055).clamp(1.2, 3.2) * if forms::simple(i) { 1.25 } else { 1.0 });
+    x.stroke();
+}
+/// Draw in a skin's colours, corner to corner of a circle this size
+pub fn dyed(x: &CanvasRenderingContext2d, k: u8, r: f64) {
+    let c = forms::SKINS[(k.clamp(1, 3) - 1) as usize].1;
+    let g = x.create_linear_gradient(-r * 0.8, -r * 0.8, r * 0.8, r * 0.8);
+    for (i, c) in c.iter().enumerate() { let _ = g.add_color_stop(i as f32 / 2.0, &hex(*c)); }
+    x.set_stroke_style_canvas_gradient(&g);
+    x.set_shadow_color(&hex(c[1]));
+}
+/// A perfect form in a skin, or with 0 its own colours
+fn painted(c: &HtmlCanvasElement, i: Item, k: u8) {
+    let (w, h, d) = fit_canvas(c);
+    let x = ctx2d(c);
+    let _ = x.scale(d, d);
+    let _ = x.translate(w / 2.0, h / 2.0);
+    let r = w.min(h) * 0.44;
+    let own = hex(forms::shape(i).spec().col);
+    x.set_stroke_style_str(&own);
+    x.set_shadow_color(&own);
+    if k > 0 { dyed(&x, k, r) }
+    x.set_shadow_blur(r * 0.16 * d);
+    x.set_line_width((r * 0.05).clamp(1.1, 3.0));
+    x.set_line_join("round");
+    x.begin_path();
+    for s in crate::glyph::glyph(i).subs { for (k, (a, b)) in s.iter().enumerate() { let (a, b) = (*a as f64 * r, *b as f64 * r); if k == 0 { x.move_to(a, b) } else { x.line_to(a, b) } } }
     x.stroke();
 }
 /// A piece of gear, in its own colour
@@ -201,10 +228,13 @@ impl App {
             let item = c.get_attribute("data-p").and_then(|p| p.parse::<Item>().ok());
             let lvl = c.get_attribute("data-l").and_then(|l| l.parse().ok()).unwrap_or(0);
             let tal = match s { Sheet::Slot(i) => self.sv.crew[i].map_or([0; 3], |c| c.tal), _ => [0; 3] };
-            self.ports.push(Port { tal, ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, item, lvl });
+            let skin = c.get_attribute("data-k").and_then(|k| k.parse().ok());
+            self.ports.push(Port { skin, tal, ctx: ctx2d(&c), canvas: c, w: w as f32, h: h as f32, item, lvl });
         }
         let q = e.query_selector_all("canvas[data-g]").unwrap();
         for i in 0..q.length() { let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into(); if let Some(i) = c.get_attribute("data-g").and_then(|g| g.parse().ok()) { still(&c, i) } }
+        let q = e.query_selector_all("canvas[data-s]").unwrap();
+        for i in 0..q.length() { let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into(); let at = |k: &str| c.get_attribute(k).and_then(|g| g.parse::<u8>().ok()); if let (Some(i), Some(k)) = (at("data-s"), at("data-k")) { painted(&c, i, k) } }
         let q = e.query_selector_all("canvas[data-n]").unwrap();
         for i in 0..q.length() { let c: HtmlCanvasElement = q.item(i).unwrap().unchecked_into(); if let Some(n) = c.get_attribute("data-n").and_then(|g| g.parse().ok()) { written(&c, n) } }
         let q = e.query_selector_all("canvas[data-m]").unwrap();
@@ -230,7 +260,7 @@ impl App {
         if was == Sheet::Account && !self.wiped { let from = self.account_from(); if from == Some(Sheet::Week) || (self.ended && self.song.week) { return self.week_sheet() } if self.ended { return self.home_song() } }
         if matches!(was, Sheet::Week | Sheet::Poster) && self.ended { return self.home_song() }
         // the Studio, opened from the results, does the same
-        if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Note(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
+        if matches!(was, Sheet::Studio(_) | Sheet::Item(_) | Sheet::Skins | Sheet::Note(_) | Sheet::Reveal) && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
         if was == Sheet::Owner { if self.ended { return self.home_song() } if self.paused { self.resume() } }
         // turning Rebirth down from the results goes on to the next song
         if was == Sheet::Rebirth && self.ended { if let Some(n) = self.next.clone() { self.play(n, None) } return }
@@ -387,7 +417,10 @@ impl App {
         let pal = &PALETTES[s.pal];
         crate::poster::ground(&x, pal, w, h, h / 2.0);
         let shapes = shapes_of(p);
+        let mine = forms::wearing();
+        if id.starts_with("lb") { forms::wear([0; 9]) }
         crate::poster::map(&x, &lay, pal, &shapes, if card { (w - h * 1.15, h * 0.04, h * 1.1, h * 0.92) } else { (8.0, 8.0, w - 16.0, h - 16.0) }, 10.0);
+        forms::wear(mine);
     }
     pub fn week_sheet(&mut self) {
         self.sv.season();
@@ -456,8 +489,11 @@ impl App {
         let s = self.week_song(w);
         let p = crate::weekly::Plant { week: w, seed: r.seed, gen: r.gen, crew: r.crew.clone(), ..Default::default() };
         let who = r.name.clone();
+        let mine = forms::wearing();
+        if !r.me { forms::wear([0; 9]) }
         let lay = self.grow(&s, (p.seed, p.gen.min(crate::organic::FULL), crate::weekly::twist(w).bonus()));
         let c = crate::poster::poster(&lay, &PALETTES[s.pal], &shapes_of(&p), &crate::poster::Sheet { title: s.title(), over: who.clone(), stats: vec![(fmt(r.score), "score".into()), (format!("{} of {}", r.gen + 1, crate::organic::FULL + 1), "growth".into()), (crate::weekly::tag(r.seed), "seed".into())], foot: format!("Week of {}. No two maps are alike.", week_date(w)) });
+        forms::wear(mine);
         self.poster_sheet(c, &who, if r.me { "Your map" } else { "Their map" });
         self.peeking = true;
     }
@@ -618,9 +654,13 @@ impl App {
             "home" => self.home_song(),
             "studio" => self.studio(num("data-i") as u8),
             "tab" => self.studio(num("data-i") as u8),
-            "item" => self.item_sheet((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
+            "item" => { self.skin = None; self.item_sheet((num("data-i") as Item).min(forms::ITEMS as u8 - 1)) }
             "combine" => self.combine((num("data-i") as Item).min(forms::ITEMS as u8 - 1)),
             "split" => { let i = (num("data-i") as Item).min(forms::ITEMS as u8 - 1); if !forms::perfect(i) || sure("Tap again to break down a perfect form") { self.split(i) } }
+            "skins" => self.skins_sheet(),
+            "tryon" => { let i = (num("data-i") as Item).clamp(GOLD, forms::ITEMS as u8 - 1); self.skin = Some(num("data-k").min(3) as u8); if self.sheet == Some(Sheet::Item(i)) { self.item_stay(i) } else { self.item_sheet(i) } }
+            "wear" => self.wear(num("data-i") as Item, num("data-k").min(3) as u8),
+            "unlock" => if sure("Tap again to unlock") { self.unlock(num("data-i") as Item, num("data-k").min(3) as u8) },
             "best" => self.place_best(),
             "draw" => if self.tool == 1 { self.draw_notes(num("data-n") as u32) } else if self.tool == 2 { self.draw_gear(num("data-n") as u32) } else { self.draw_shapes(num("data-n") as u32) },
             "tool" => { self.tool = num("data-i").min(2) as u8; self.studio(3) }

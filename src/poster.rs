@@ -47,7 +47,7 @@ pub fn map(x: &CanvasRenderingContext2d, lay: &Layout, p: &Palette, shapes: &[Op
         x.set_line_width(if s.is_some() { 5.0 } else { 4.0 });
         x.set_global_alpha(if s.is_some() { 1.0 } else { 0.55 });
         x.stroke();
-        if let Some(s) = s { x.set_line_width(4.0); shape(x, s, 70.0) }
+        if let Some(s) = s { if crate::forms::worn(s) > 0 { crate::ui::dyed(x, crate::forms::worn(s), 70.0) } x.set_line_width(4.0); shape(x, s, 70.0) }
         x.restore();
     }
     // Ophanim, looking straight out

@@ -56,7 +56,7 @@ impl App {
         let mine: String = have.iter().map(|i| cell(*i, &count(*i), "")).collect();
         let (on, open) = (self.sv.crew.iter().flatten().count(), self.sv.hired());
         let better = { let mut s = self.sv.clone(); !s.place_best().is_empty() };
-        format!(r#"{}<h3>Your shapes <i class="num">{on} on the map, {open} circle{} open</i></h3>{}<div class="cells four">{mine}</div><h3>Perfect forms <i class="num">{} of 9</i></h3><div class="cells">{gold}</div>"#,
+        format!(r#"{}<h3>Your shapes <i class="num">{on} on the map, {open} circle{} open</i></h3>{}<div class="cells four">{mine}</div><h3>Perfect forms <i class="num">{} of 9 · <button class="link" data-a="skins">Skins</button></i></h3><div class="cells">{gold}</div>"#,
             if ready.is_empty() { String::new() } else { format!(r#"<h3>You can make</h3><div class="cells four">{ready}</div>"#) },
             if open == 1 { "" } else { "s" },
             if better { r#"<div class="row" style="margin-bottom:10px"><button class="btn alt" data-a="best">Place my strongest shapes</button></div>"# } else { "" },
@@ -92,12 +92,56 @@ impl App {
         let into: String = (0..ITEMS as u8).filter(|j| recipe(*j).is_some_and(|r| r.parts.iter().any(|p| p.0 == i))).map(|j| format!(r#"<button class="cell" style="{}" data-a="item" data-i="{j}">{}<b>{}</b>{}</button>"#, col(j), pic(j), esc(name(j)), if plus(j) { "<u>+1</u>" } else { "" })).collect();
         let held = busy[i as usize];
         let apart = split(i).filter(|_| n > 0).map_or(String::new(), |p| format!(r#"<h3>Break it down</h3><p class="uses">Gives back {}. Nothing is lost.{}</p><div class="row"><button class="btn alt" data-a="split" data-i="{i}">Break down</button></div>"#, list(&p), if n <= held { " This one is on the map, so the best of them takes over its circle." } else { "" }));
-        self.show(Sheet::Item(i), &format!(r#"<div class="hd"><button class="x" data-a="studio" aria-label="Back to the Studio"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none"/></svg></button><h2>{}</h2>{CLOSE}</div><div class="big" style="{}">{}</div><p class="mid">{}. {}.{}</p><dl class="facts"><dt>You own</dt><dd class="num">{n}{}</dd><dt>Strength</dt><dd class="num">{}</dd></dl>{}{made}{go}{}{apart}"#,
-            title(i), col(i), pic(i), k.rhythm, k.what, if perfect(i) { "" } else if simple(i) { "" } else { " On its way to a perfect form" },
+        self.show(Sheet::Item(i), &format!(r#"<div class="hd"><button class="x" data-a="studio" aria-label="Back to the Studio"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none"/></svg></button><h2>{}</h2>{CLOSE}</div><div class="big" style="{}">{}</div>{}<p class="mid">{}. {}.{}</p><dl class="facts"><dt>You own</dt><dd class="num">{n}{}</dd><dt>Strength</dt><dd class="num">{}</dd></dl>{}{made}{go}{}{apart}"#,
+            title(i), col(i), if perfect(i) { format!(r#"<canvas data-p="{i}" data-k="{}"></canvas>"#, self.skin.unwrap_or(worn(i))) } else { pic(i) }, if perfect(i) { self.colours(i) } else { String::new() }, k.rhythm, k.what, if perfect(i) { "" } else if simple(i) { "" } else { " On its way to a perfect form" },
             if held > 0 { format!(", {held} on the map") } else { String::new() },
             if perfect(i) { "100%, and it earns talents".into() } else { format!("{} of a perfect form", share(power(i))) },
             if recipe(i).is_some() { "<h3>Made from</h3>" } else { "" },
             if into.is_empty() { String::new() } else { format!(r#"<h3>Goes into</h3><div class="cells four">{into}</div>"#) }));
+    }
+    pub fn item_stay(&mut self, i: Item) { let e: web_sys::Element = crate::ui::el("sheet"); let y = e.scroll_top(); self.item_sheet(i); e.set_scroll_top(y) }
+    /// The four looks of a perfect form, and what can be done about the one being looked at
+    fn colours(&self, i: Item) -> String {
+        let f = i - GOLD;
+        let (on, at) = (self.sv.skin[f as usize], self.skin.unwrap_or(self.sv.skin[f as usize]));
+        let has = |k: u8| k == 0 || self.sv.skins.contains(&(f * 3 + k - 1));
+        let name = |k: u8| if k == 0 { "Original" } else { SKINS[k as usize - 1].0 };
+        let cells: String = (0..4).map(|k| format!(r#"<button class="cell{}" style="--k:{}" data-a="tryon" data-i="{i}" data-k="{k}" aria-pressed="{}"><canvas data-s="{i}" data-k="{k}"></canvas><b>{}</b><small>{}</small></button>"#, if k == at { " at" } else { "" }, if k == 0 { hex(shape(i).spec().col) } else { hex(SKINS[k as usize - 1].1[1]) }, k == at, name(k), if k == on { "Worn" } else if has(k) { "Yours" } else { "Locked" })).collect();
+        let short = SKIN.saturating_sub(self.sv.ot);
+        let go = if at == on { String::new() }
+            else if has(at) { format!(r#"<button class="btn gold" data-a="wear" data-i="{i}" data-k="{at}">Wear {}</button>"#, name(at)) }
+            else if !self.cloud.signed_in() { r#"<button class="btn alt" data-a="account">Sign in to unlock skins<small>They belong to your account</small></button>"#.into() }
+            else { format!(r#"<button class="btn gold" data-a="unlock" data-i="{i}" data-k="{at}" {}>Unlock {}<small class="num">{OT}{}{}</small></button>"#, if short > 0 { "disabled" } else { "" }, name(at), fmt(SKIN as f64), if short > 0 { format!(", {} to go", fmt(short as f64)) } else { String::new() }) };
+        format!(r#"<div class="cells skins">{cells}</div>{}"#, if go.is_empty() { String::new() } else { format!(r#"<div class="row" style="margin:10px 0 14px">{go}</div>"#) })
+    }
+    pub fn skins_sheet(&mut self) {
+        self.countdown = None;
+        let rows: String = (GOLD..ITEMS as u8).map(|i| { let f = (i - GOLD) as usize; let on = self.sv.skin[f];
+            let cells: String = (0..4u8).map(|k| { let has = k == 0 || self.sv.skins.contains(&(f as u8 * 3 + k - 1)); format!(r#"<button class="cell{}{}" style="--k:{}" data-a="tryon" data-i="{i}" data-k="{k}" aria-label="{} {}"><canvas data-s="{i}" data-k="{k}"></canvas></button>"#, if k == on { " at" } else { "" }, if has { "" } else { " no" }, if k == 0 { hex(shape(i).spec().col) } else { hex(SKINS[k as usize - 1].1[1]) }, if k == 0 { "Original" } else { SKINS[k as usize - 1].0 }, esc(name(i))) }).collect();
+            format!(r#"<h3>{}{}</h3><div class="cells skins">{cells}</div>"#, esc(name(i)), if self.sv.own[i as usize] > 0 { "" } else { " <i>Not made yet</i>" }) }).collect();
+        self.show(Sheet::Skins, &format!(r#"<div class="hd"><button class="x" data-a="studio" aria-label="Back to the Studio"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none"/></svg></button><h2>Skins</h2><span class="otv num">{OT}{}</span>{CLOSE}</div><p>New colors for your perfect forms, {} Overtones each. Looks only: a skin never makes anything stronger.</p>{rows}"#, fmt(self.sv.ot as f64), fmt(SKIN as f64)));
+    }
+    pub fn wear(&mut self, i: Item, k: u8) {
+        if !perfect(i) || i as usize >= ITEMS { return }
+        self.sv.skin[(i - GOLD) as usize] = k;
+        self.sv.settle();
+        forms::wear(self.sv.skin);
+        self.skin = None;
+        self.bought();
+        self.save();
+        self.cloud_soon();
+        self.item_stay(i);
+    }
+    pub fn unlock(&mut self, i: Item, k: u8) {
+        let id = (i.clamp(GOLD, ITEMS as u8 - 1) - GOLD) * 3 + k.clamp(1, 3) - 1;
+        if !self.cloud.signed_in() || self.sv.ot < SKIN || self.sv.skins.contains(&id) { return }
+        self.sv.ot -= SKIN;
+        self.sv.skins.push(id);
+        self.deed(Deed::Skin { id });
+        self.cue(Cue::Perfect, -3);
+        self.wear(i, k);
+        self.toast(&format!("{} {} is yours.", SKINS[k as usize - 1].0, name(i)));
+        crate::ui::replay("sheet", "made");
     }
     pub fn combine(&mut self, i: Item) {
         if self.home.is_some() { return }

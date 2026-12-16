@@ -365,7 +365,7 @@ fn the_server_keeps_the_same_rules() {
     assert_eq!(kinds, [KINDS.to_vec(), notes::ODDS.to_vec(), gear::ODDS.to_vec()]);
     for k in &kinds { assert_eq!(k.iter().sum::<u32>(), 100) }
     assert_eq!(list(&get("ODDS")), ODDS.map(|o| o as f64));
-    for (n, v) in [("PRICE", DRAW), ("WELCOME", WELCOME), ("BLUE_BY", BLUE_BY), ("PURPLE_BY", PURPLE_BY), ("SONG ", SONG_OT), ("RANK ", RANK_OT), ("TRIAL ", TRIAL_OT), ("REBIRTH ", REBIRTH_OT)] { let t = ts.split(&format!("{} = ", n.trim())).nth(1).unwrap(); assert_eq!(t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap(), v, "{n}") }
+    for (n, v) in [("PRICE", DRAW), ("WELCOME", WELCOME), ("BLUE_BY", BLUE_BY), ("PURPLE_BY", PURPLE_BY), ("SONG ", SONG_OT), ("RANK ", RANK_OT), ("TRIAL ", TRIAL_OT), ("REBIRTH ", REBIRTH_OT), ("SKIN ", SKIN), ("SKINS ", ALL_SKINS as u32)] { let t = ts.split(&format!("{} = ", n.trim())).nth(1).unwrap(); assert_eq!(t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap(), v, "{n}") }
     assert_eq!(list(&get("TOUGH")), weekly::LEAGUES.map(|l| l.2));
     let prizes: Vec<[u32; 5]> = serde_json::from_value(get("PRIZES")).unwrap();
     assert_eq!(prizes, weekly::PRIZES.map(|p| p.1));

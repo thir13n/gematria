@@ -100,7 +100,8 @@ pub struct App {
     fx: Vec<Fx>, sparks: Vec<Spark>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
     pub sheet: Option<Sheet>, /// in the Studio: which tool draws, and which bar is being written
-    pub tool: u8, pub bar: usize, pub slot: usize, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
+    pub tool: u8, pub bar: usize, pub slot: usize, /// a skin being looked at before it is worn
+    pub skin: Option<u8>, pub ports: Vec<ui::Port>, pub next: Option<Rc<Song>>, pub countdown: Option<f64>, toast_off: f64, hint_at: Option<f64>, pub texts: HashMap<&'static str, String>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) } }
 /// Run something with the app; does nothing if it is already in use
@@ -134,10 +135,10 @@ pub fn boot() -> Result<(), JsValue> {
     let calm = window().match_media("(prefers-reduced-motion:reduce)").ok().flatten().is_some_and(|m| m.matches());
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
-    let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: Save::load(calm), song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
+    let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: { let s = Save::load(calm); forms::wear(s.skin); s }, song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
         cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], sparks: vec![], floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
-        sheet: None, tool: 0, bar: 0, slot: 0, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
+        sheet: None, tool: 0, bar: 0, slot: 0, skin: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
     a.theme();
     ui::speed(a.sv.set.speed);
@@ -806,7 +807,7 @@ impl App {
             g.scale(big, big);
             if let Some(k) = lay.gift(i) { gift(g, k, if calm { 0.0 } else { t }, beat) }
             if held { self.art.seat(g, 74.0, if calm { 0.0 } else { t }, pd, true, 0.0) } else if let Some(c) = self.sv.crew[i] {
-                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { item: c.item, t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
+                self.art.tower(g, c.id, 78.0 * (1.0 + 0.14 * f.pop), TowerLook { item: c.item, skin: forms::worn(c.item), t: if calm { 0.0 } else { t + i as f32 }, hit: f.hit * if calm { 0.0 } else { 1.0 }, spin: if calm { 0.0 } else { f.spin }, aim: f.aim, lvl: c.lvl, pulse: beat, tal: c.tal });
                 let v = format!("Lv {}", c.lvl);
                 let hw = g.text_width(&v, 24.0) / 2.0 - 3.0;
                 g.seg(-hw, 82.0, hw, 82.0, 35.0, rgb(forms::look(c.item)), 0.0);
@@ -953,7 +954,7 @@ impl App {
             let to = over.and_then(|o| o.1).map_or((d.x, d.y), |i| (lay.slots[i].0 as f32, lay.slots[i].1 as f32));
             let reach = lay.reach(over.and_then(|o| o.1).unwrap_or(d.from), &c) as f32;
             g.push(); g.translate(to.0, to.1); g.disc(0.0, 0.0, reach, rgb(forms::look(c.item)).a(0.12)); dashes(g, reach, 48, 0.55, 0.0, 4.0, rgb(forms::look(c.item))); g.pop();
-            g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { item: c.item, t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
+            g.push(); g.translate(d.x, d.y - 14.0); self.art.tower(g, c.id, 92.0, TowerLook { item: c.item, skin: forms::worn(c.item), t: if calm { 0.0 } else { t }, hit: 0.0, spin: self.pose[d.from].spin, aim: -FRAC_PI_2, lvl: c.lvl, pulse: 0.0, tal: c.tal }); g.pop();
         } }
         for f in &mut self.floats {
             f.l -= dt * 1.4;
@@ -1031,7 +1032,7 @@ impl App {
             let m = p.w.min(p.h);
             match p.item {
                 None => self.art.gyro(g, m * 0.39, GyroLook { a: self.gyro_a, c: pc, d: pd, hit: 0.0, pulse: if calm { 0.0 } else { beat * 0.6 }, life, letters: false, bold: 1.0, look: if calm { (0.0, 0.0) } else { drift(t) }, lid: if calm { 0.0 } else { blink(t) } }),
-                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, forms::shape(s), 78.0, TowerLook { item: s, t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
+                Some(s) => { let z = m * 0.39 / 78.0; g.scale(z, z); self.art.tower(g, forms::shape(s), 78.0, TowerLook { item: s, skin: p.skin.unwrap_or_else(|| forms::worn(s)), t: if calm { 0.0 } else { t }, hit: if calm { 0.0 } else { beat * 0.6 }, spin: pos.floor() + 1.0 - beat, aim: -0.5, lvl: p.lvl, pulse: 0.0, tal: p.tal }) }
             }
             g.pop();
             at.push((x, y));

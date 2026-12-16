@@ -16,7 +16,7 @@ const MOST: usize = 250;
 /// Something done while signed in. The server is told; `pay` is only what it meant here.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "lowercase")]
-pub enum Deed { Make { tool: u8, id: u8, used: Vec<(u8, u32)> }, Split { id: u8 }, Song { song: String, rank: u32, win: bool, #[serde(default)] pay: u32 }, Rebirth { to: u32, #[serde(default)] pay: u32 } }
+pub enum Deed { Make { tool: u8, id: u8, used: Vec<(u8, u32)> }, Split { id: u8 }, Skin { id: u8 }, Song { song: String, rank: u32, win: bool, #[serde(default)] pay: u32 }, Rebirth { to: u32, #[serde(default)] pay: u32 } }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Line { n: u64, #[serde(flatten)] deed: Deed }
 #[derive(Serialize, Deserialize, Default)]
@@ -25,7 +25,7 @@ pub struct Ledger { /// whose it is, and how many things have ever been written 
     who: String, n: u64, lines: Vec<Line>, #[serde(skip)] busy: bool, /// the account's collection has been seen since the page opened
     #[serde(skip)] pub known: bool }
 #[derive(Deserialize, Clone)]
-pub struct Vault { own: Vec<u32>, notes: Vec<u32>, gear: Vec<u32>, ot: u32, luck: [(u32, u32, u32); 3] }
+pub struct Vault { own: Vec<u32>, notes: Vec<u32>, gear: Vec<u32>, ot: u32, #[serde(default)] skins: Vec<u8>, luck: [(u32, u32, u32); 3] }
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Prize { pub week: u32, pub tier: usize, pub place: u32, pub of: u32, pub prize: u32, pub now: usize }
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -42,6 +42,7 @@ impl Ledger {
 /// Put the server's word in place of this device's
 fn adopt(s: &mut Save, v: &Vault) {
     (s.own, s.notes, s.gear, s.ot) = (v.own.clone(), v.notes.clone(), v.gear.clone(), v.ot);
+    s.skins = v.skins.clone();
     for (l, k) in [&mut s.luck, &mut s.quill, &mut s.foundry].into_iter().zip(v.luck) { *l = Luck { dice: l.dice, pulls: k.0, blue: k.1, purple: k.2 } }
 }
 /// Do again what the server has not heard of yet
@@ -52,6 +53,7 @@ fn redo(s: &mut Save, d: &Deed) {
             if used.iter().all(|(p, n)| have.get(*p as usize).is_some_and(|h| h >= n)) { for (p, n) in used { have[*p as usize] -= n } have[*id as usize] += 1 }
         }
         Deed::Split { id } => if s.own[*id as usize] > 0 { if let Some(parts) = crate::forms::split(*id) { s.own[*id as usize] -= 1; for (p, n) in parts { s.own[p as usize] += n } } },
+        Deed::Skin { id } => if s.ot >= crate::forms::SKIN && !s.skins.contains(id) { s.ot -= crate::forms::SKIN; s.skins.push(*id) },
         Deed::Song { pay, .. } | Deed::Rebirth { pay, .. } => s.ot += pay,
     }
 }
@@ -103,11 +105,13 @@ impl App {
     }
     /// The collection as the server has it, with anything it has yet to hear of on top
     pub fn settled_in(&mut self, v: &Vault) {
-        let was = (self.sv.own.clone(), self.sv.notes.clone(), self.sv.gear.clone(), self.sv.ot);
+        let all = |s: &Save| (s.own.clone(), s.notes.clone(), s.gear.clone(), s.ot, s.skins.clone());
+        let was = all(&self.sv);
         adopt(&mut self.sv, v);
         for l in &self.ledger.lines.clone() { redo(&mut self.sv, &l.deed) }
-        if was == (self.sv.own.clone(), self.sv.notes.clone(), self.sv.gear.clone(), self.sv.ot) { return }
+        if was == all(&self.sv) { return }
         self.sv.settle();
+        crate::forms::wear(self.sv.skin);
         if let Some(r) = &mut self.run { if self.home.is_none() { (r.music, r.worn) = (self.sv.music(), self.sv.worn()) } }
         self.save();
         if let Some(Sheet::Studio(t)) = self.sheet { self.studio_stay(t) }

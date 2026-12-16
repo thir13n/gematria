@@ -99,7 +99,8 @@ fn rz(a: f32) -> M3 { let (s, c) = a.sin_cos(); [[c, -s, 0.0], [s, c, 0.0], [0.0
 fn ap(m: &M3, x: f32, y: f32, z: f32) -> V3 { [0, 1, 2].map(|i| m[i][0] * x + m[i][1] * y + m[i][2] * z) }
 
 #[derive(Clone, Copy)]
-pub struct TowerLook { pub item: crate::forms::Item, pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32, /// ranks in each talent branch
+pub struct TowerLook { pub item: crate::forms::Item, /// 0 for its own colours
+    pub skin: u8, pub t: f32, pub hit: f32, pub spin: f32, pub aim: f32, pub lvl: u32, pub pulse: f32, /// ranks in each talent branch
     pub tal: [u8; 3] }
 pub struct FoeLook { pub kind: FoeKind, pub id: u32, pub slow: bool, pub flash: f32, pub t: f32, pub pulse: f32, pub calm: bool }
 #[derive(Clone, Copy)]
@@ -197,7 +198,8 @@ impl Art {
     }
 
     pub fn tower(&self, g: &mut Gfx, s: Shape, r: f32, o: TowerLook) {
-        let c = rgb(crate::forms::look(o.item));
+        let dye = (o.skin > 0 && crate::forms::perfect(o.item)).then(|| crate::forms::SKINS[o.skin as usize - 1].1);
+        let c = rgb(match dye { Some(d) => d[1], None if crate::forms::perfect(o.item) => s.spec().col, None => crate::forms::col(o.item) });
         let (h, t) = (o.hit, o.t);
         g.push();
         g.glow(0.0, 0.0, r * (1.6 + 0.6 * h), c, 0.16 + 0.4 * h);
@@ -219,6 +221,7 @@ impl Art {
             g.pop();
             return;
         }
+        g.dye(r, dye.map(|d| d.map(rgb)));
         match s {
             Shape::Merkaba => {
                 const TET: [V3; 4] = [[0.0, -1.0, 0.0], [0.943, 0.333, 0.0], [-0.471, 0.333, 0.816], [-0.471, 0.333, -0.816]];
@@ -268,6 +271,9 @@ impl Art {
             }
             _ => {}
         }
+        g.dye(0.0, None);
+        // a skin never hides that it is gold
+        if dye.is_some() { g.stroke(Path::new().circ(0.0, 0.0, r * 1.03), 2.6, GOLD, 0.3) }
         // talents: three arcs outside the figure, each lit a third at a time
         if o.tal != [0; 3] { for (i, k) in o.tal.iter().enumerate() { for j in 0..3 {
             let a = -FRAC_PI_2 + (i as f32 - 1.0) * TAU / 3.0 + (j as f32 - 1.0) * 0.56;

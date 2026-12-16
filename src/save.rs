@@ -31,11 +31,12 @@ pub struct Save { pub gold: f64, pub total: f64, /// followers, and times reborn
     pub ot: u32, pub luck: Luck, /// how many of each note are owned, the bars they are written in, and the Quill's own dice
     pub notes: Vec<u32>, pub bars: [Vec<Note>; BARS], pub quill: Luck, /// Ophanim's gear, the part of the music its clef reads, and the Foundry's dice
     pub gear: Vec<u32>, pub clef: usize, pub foundry: Luck, /// the last week whose league result has been announced
-    pub told: u32 }
+    pub told: u32, /// skins unlocked, form * 3 + which, and the one each form wears, 0 for none
+    pub skins: Vec<u8>, pub skin: [u8; 9] }
 /// What a challenge sets aside: it starts everyone from nothing and gives it all back after
 pub struct Bag { gold: f64, total: f64, fans: f64, maps: u32, heart: u32, crew: Crew, gyro: [u8; 3], lv: [u32; SLOTS] }
 impl Bag { pub fn maps(&self) -> u32 { self.maps } }
-impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default(), told: 0 } } }
+impl Default for Save { fn default() -> Self { Self { gold: 0.0, total: 0.0, fans: 0.0, tours: 0, maps: 0, heart: 1, crew: [None; SLOTS], gyro: [0; 3], ranks: BTreeMap::new(), un: 0, rate: 0.0, last: 0.0, song: "dreaming".into(), set: Settings::default(), seed: 0, plant: Plant::default(), garden: vec![], n: 0, own: vec![], lv: [0; SLOTS], ot: 0, luck: Luck::default(), notes: vec![], bars: Default::default(), quill: Luck::default(), gear: vec![], clef: 1, foundry: Luck::default(), told: 0, skins: vec![], skin: [0; 9] } } }
 
 /// Saves from when a stage had fewer circles still open
 fn any_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Crew, D::Error> { let v = Vec::<Option<Tower>>::deserialize(d)?; let mut c = [None; SLOTS]; for (a, b) in c.iter_mut().zip(v) { *a = b } Ok(c) }
@@ -220,6 +221,7 @@ impl Save {
     }
     /// Make the map agree with what is owned and how far its circles have come
     pub fn settle(&mut self) {
+        for (i, k) in self.skin.iter_mut().enumerate() { if *k > 3 || (*k > 0 && !self.skins.contains(&(i as u8 * 3 + *k - 1))) { *k = 0 } }
         let mut have = self.notes.clone();
         have.resize(NOTES, 0);
         for b in &mut self.bars { let mut room = notes::BEATS as i32; b.retain(|n| { let ok = (*n as usize) < NOTES && have[*n as usize] > 0 && room >= notes::beats(*n) as i32; if ok { have[*n as usize] -= 1; room -= notes::beats(*n) as i32 } ok }) }

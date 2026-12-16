@@ -176,7 +176,8 @@ export class Accounts extends DurableObject {
     return v ? { vault: v, got: got ?? [] } : null;
   }
   grant(person: string, n: number) { const v = this.vault(person); if (v) { v.ot += n; this.put(person, v) } return v }
-  restart(person: string) { this.put(person, fresh(Date.now())) }
+  /** Start over, but for skins, which were never progress */
+  restart(person: string) { const skins = this.vault(person)?.skins; this.put(person, { ...fresh(Date.now()), ...(skins ? { skins } : {}) }) }
 
   // ---- leagues ----
   league(person: string) {

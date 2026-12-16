@@ -2,7 +2,7 @@
 // collection can only come from playing. tests/forms.rs holds these tables to the ones in src/forms.rs and src/notes.rs.
 
 /** Sixty-odd numbers that say everything: how many of each shape, note and piece of gear; Overtones; luck; how far they are */
-export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
+export type Vault = { own: number[]; notes: number[]; gear: number[]; ot: number; /** draws, draws since blue, since purple: Compass, Quill, Foundry */ luck: [number, number, number][]; /** best rank by song, and Rebirths */ best: Record<string, number>; /** skins unlocked: form * 3 + which */ skins?: number[]; maps: number; /** songs that could have been finished by now and have not been paid for */ credit: number; at: number; /** arrived with more than could be checked, so it plays but takes no place */ barred?: boolean };
 export type Op = { n: number; t: string; [k: string]: unknown };
 
 // prettier-ignore
@@ -13,6 +13,7 @@ const CLIMB_WORTH = [1, 3, 5, 10, 16, 32, 52, 104];
 const KINDS = [[40, 18, 18, 12, 12], [10, 18, 25, 20, 12, 15], [13, 13, 13, 12, 13, 12, 12, 12]];
 const ODDS = [80, 15, 4, 1];
 const PRICE = 10, WELCOME = 50, BLUE_BY = 20, PURPLE_BY = 80;
+const SKIN = 1000, SKINS = 27;
 const SONG = 10, RANK = 10, TRIAL = 50, REBIRTH = 200, ENCORE = 10;
 /** No stage is shorter than this, so no more songs than this can be finished */
 const SONG_MS = 100_000, MOST_CREDIT = 864;
@@ -109,6 +110,14 @@ function split(v: Vault, m: Op) {
   for (const [p, n] of parts) v.own[p] += n;
   return true;
 }
+/** Unlock a skin. It changes looks and nothing else. */
+function skin(v: Vault, m: Op) {
+  const have = v.skins ?? [];
+  if (!whole(m.id, SKINS - 1) || have.includes(m.id) || v.ot < SKIN) return false;
+  v.ot -= SKIN;
+  v.skins = [...have, m.id];
+  return true;
+}
 /** Give credit for the time that has passed */
 export function tick(v: Vault, now: number) { const k = Math.floor((now - v.at) / SONG_MS); if (k > 0) { v.credit = Math.min(MOST_CREDIT, v.credit + k); v.at += k * SONG_MS } }
 function song(v: Vault, m: Op) {
@@ -131,7 +140,7 @@ function rebirth(v: Vault, m: Op) {
   return true;
 }
 /** Do one thing a device says has happened. One that does not add up is left undone. */
-export function apply(v: Vault, m: Op) { return m.t === "make" ? make(v, m) : m.t === "split" ? split(v, m) : m.t === "song" ? song(v, m) : m.t === "rebirth" ? rebirth(v, m) : false }
+export function apply(v: Vault, m: Op) { return m.t === "make" ? make(v, m) : m.t === "skin" ? skin(v, m) : m.t === "split" ? split(v, m) : m.t === "song" ? song(v, m) : m.t === "rebirth" ? rebirth(v, m) : false }
 
 // ---- leagues ----
 export const LEAGUES = 5;

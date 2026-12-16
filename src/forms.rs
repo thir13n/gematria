@@ -76,8 +76,20 @@ pub fn shape(i: Item) -> Shape { if simple(i) { SIMPLE[(i / GRADES) as usize].1 
 pub fn tier(i: Item) -> usize { if simple(i) { [0, 1, 1, 2, 2, 3][grade(i) as usize] } else { form(i).tier as usize } }
 pub fn plus(i: Item) -> bool { simple(i) && matches!(grade(i), 2 | 4) }
 pub fn col(i: Item) -> u32 { TIER_COL[tier(i)] }
-/// Perfect forms keep colours of their own; the rest show how far along they are
-pub fn look(i: Item) -> u32 { if perfect(i) { shape(i).spec().col } else { col(i) } }
+/// Perfect forms keep colours of their own, or a skin's; the rest show how far along they are
+pub fn look(i: Item) -> u32 { if !perfect(i) { return col(i) } match worn(i) { 0 => shape(i).spec().col, k => SKINS[k as usize - 1].1[1] } }
+
+// ---- skins: looks only ----
+/// Three for every perfect form: a name, and the colours it runs through from corner to corner
+pub const SKINS: [(&str, [u32; 3]); 3] = [("Aurora", [0x5df2c8, 0x5fb4ff, 0xb06bff]), ("Ember", [0xffe066, 0xff8a3b, 0xff2f5c]), ("Moonstone", [0xffffff, 0xcfe0ff, 0x7fa8ff])];
+/// Overtones for one
+pub const SKIN: u32 = 1000;
+pub const ALL_SKINS: u8 = 27;
+static WORN: [std::sync::atomic::AtomicU8; 9] = [const { std::sync::atomic::AtomicU8::new(0) }; 9];
+/// Which skin each perfect form wears from now on: 0 for its own colours
+pub fn wear(k: [u8; 9]) { for (w, k) in WORN.iter().zip(k) { w.store(k.min(3), std::sync::atomic::Ordering::Relaxed) } }
+pub fn wearing() -> [u8; 9] { std::array::from_fn(|i| WORN[i].load(std::sync::atomic::Ordering::Relaxed)) }
+pub fn worn(i: Item) -> u8 { if perfect(i) { wearing()[(i - GOLD) as usize % 9] } else { 0 } }
 /// Its name as a player would say it: "Green Circle +1", or just "Pyramid"
 pub fn title(i: Item) -> String { if simple(i) { format!("{} {}{}", TIERS[tier(i)], name(i), if plus(i) { " +1" } else { "" }) } else { name(i).into() } }
 /// How many grey shapes went into it
