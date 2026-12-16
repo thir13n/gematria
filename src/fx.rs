@@ -36,7 +36,7 @@ pub enum Kind { Chip, /// a hot streak, as long as it is fast
     Glint }
 pub struct Bit { k: Kind, x: f32, y: f32, vx: f32, vy: f32, l: f32, d: f32, r: f32, c: Col, a: f32, va: f32 }
 #[derive(Default)]
-pub struct Bits(Vec<Bit>);
+pub struct Bits(Vec<Bit>, Option<fastnoise_lite::FastNoiseLite>);
 impl Bits {
     pub fn clear(&mut self) { self.0.clear() }
     pub fn len(&self) -> usize { self.0.len() }
@@ -51,7 +51,10 @@ impl Bits {
     pub fn snow(&mut self, x: f32, y: f32, r: f32, n: usize) { for _ in 0..n { let a = rnd() * TAU; self.one(Kind::Flake, polar(x, y, a, r * rnd().sqrt()), a, 14.0 + rnd() * 34.0, 4.0 + rnd() * 4.0, 0.7 + rnd() * 0.7, RIME) } }
     pub fn glints(&mut self, x: f32, y: f32, r: f32, c: Col, n: usize) { for _ in 0..n { let a = rnd() * TAU; self.one(Kind::Glint, polar(x, y, a, r * rnd()), a, 6.0 + rnd() * 14.0, 9.0 + rnd() * 12.0, 0.25 + rnd() * 0.35, c) } }
     pub fn draw(&mut self, g: &mut Gfx, dt: f32) {
+        // a wind that snow and lights are carried on, the same for neighbours so they drift together
+        let wind = self.1.get_or_insert_with(|| { let mut n = fastnoise_lite::FastNoiseLite::with_seed(3); n.set_frequency(Some(0.006)); n });
         for p in &mut self.0 {
+            if matches!(p.k, Kind::Flake | Kind::Glint) { let a = wind.get_noise_2d(p.x + p.l * 30.0, p.y) * TAU; p.vx += a.cos() * 130.0 * dt; p.vy += a.sin() * 130.0 * dt }
             p.l -= dt * p.d;
             if p.l <= 0.0 { continue }
             p.x += p.vx * dt;

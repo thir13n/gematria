@@ -87,7 +87,8 @@ pub struct App {
     pub peeking: bool, /// the seed, age and twist of the map being played, if it grew from its song
     pub plot: Option<(u32, u32, Bonus)>, grown: HashMap<(u32, u32, u8), Rc<Layout>>, /// fast-forward was used, so a score would not count
     sped: bool, taps: Vec<f64>, /// the next stage is the first of a new life
-    pub reborn: bool, density: f32, slow: f32,
+    pub reborn: bool, density: f32, slow: f32, /// this device struggles even at its plainest, so nothing is drawn that the game can do without
+    plain: bool,
     fx: Vec<Fx>, bits: Bits, /// slowed notes: how long each has been iced over, where it last stood, and its size
     iced: HashMap<u32, (f32, f32, f32, f32, f32)>, floats: Vec<Float>, motes: Vec<Mote>, cut: Option<Cut>, shake: f32, pose: [Pose; SLOTS], gyro_a: f32, gyro_hit: f32, gaze: (f32, f32),
     t: f64, last: f64, frames: u32, last_buy: i64, soft: [f32; 4], pub pal: usize, bars: Vec<(f32, usize)>,
@@ -130,7 +131,7 @@ pub fn boot() -> Result<(), JsValue> {
     let songs = songs();
     let pose = Pose { aim: -FRAC_PI_2, to: -FRAC_PI_2, ..Default::default() };
     let mut a = App { gfx, art: Art::new(), audio: Audio::new(), sv: { let s = Save::load(calm); forms::wear(s.skin); s }, song: songs[0].clone(), songs, run: None, credited: 0.0, bonus: 0.0, title: true, playing: false, ended: false, paused: false, silent: false, est: 0.0, token: 0, url: None,
-        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, fx: vec![], bits: Bits::default(), iced: HashMap::new(), floats: vec![],
+        cache: HashMap::new(), wiped: false, lay: maps::build(0, false, 0), lays: HashMap::new(), step_no: 0, drag: None, moving: None, pan: None, hands: vec![], slide: [(0.0, 0.0); SLOTS], sc: 1.0, ox: 0.0, oy: 0.0, cam: Cam::default(), weeks: week_songs(), home: None, cloud: Cloud::load(), ledger: Ledger::load(), league: Default::default(), tier: 0, agreed: crate::gate::load(), going: "start", run_id: None, board: None, peeking: false, plot: None, grown: HashMap::new(), sped: false, taps: vec![], reborn: false, density: 2.0, slow: 0.0, plain: false, fx: vec![], bits: Bits::default(), iced: HashMap::new(), floats: vec![],
         motes: (0..30).map(|i| Mote { x: rnd(), y: rnd(), s: 0.5 + rnd(), p: rnd() * 9.0, n: 3 + i % 4 }).collect(), cut: None, shake: 0.0, pose: [pose; SLOTS], gyro_a: 2.0, gyro_hit: 0.0, gaze: (0.0, 0.0), t: 0.0, last: now(), frames: 0, last_buy: -1, soft: [0.3; 4], pal: 0, bars: vec![],
         sheet: None, tool: 0, bar: 0, slot: 0, skin: None, ports: vec![], next: None, countdown: None, toast_off: 0.0, hint_at: None, texts: HashMap::new() };
     a.resize();
@@ -669,6 +670,7 @@ impl App {
         if !self.title && !hidden() {
             // give up resolution, never smoothness
             self.slow = if dt > 0.024 { self.slow + dt as f32 } else { (self.slow - dt as f32 * 2.0).max(0.0) };
+            if self.slow > 4.0 && self.density <= 1.0 { self.plain = true }
             if self.slow > 2.5 && self.density > 1.0 { self.density -= 0.25; self.slow = 0.0; self.resize() }
         }
         self.hold();
@@ -682,6 +684,7 @@ impl App {
             let (w, h, calm) = (self.gfx.w, self.gfx.h, self.sv.set.calm);
             self.art.title(&mut self.gfx, w, h, if calm { 1.0 } else { t }, calm);
             self.motes(GOLD, rgb(0x2ff3d0), t, dt, 0.3);
+            self.gfx.sky = Some((rgb(self.palette().h), rgb(self.palette().c), t, 0.4));
             self.gfx.flush(rgb(self.palette().g), 0.42, 0.0);
         } else {
             self.fly(dt);
@@ -923,7 +926,7 @@ impl App {
         let mut more = vec![];
         let quick = (self.sv.set.speed as f32).sqrt();
         // when a lot is going on, or the device is falling behind, the extras go first
-        let lite = self.fx.len() > 26 || self.slow > 0.8;
+        let lite = self.fx.len() > 26 || self.slow > 0.8 || self.plain;
         for f in &mut self.fx { fx::draw(f, g, &self.art, dt * quick, calm, lite, &find, &mut self.bits, &mut more) }
         self.fx.retain(|f| f.t < f.d);
         self.fx.append(&mut more);
@@ -944,6 +947,7 @@ impl App {
         g.pop();
         self.cut_in(t, dt);
         let shock = if calm { 0.0 } else { self.gyro_hit * self.sv.set.shake as f32 / 100.0 };
+        if !self.plain { self.gfx.sky = Some((rgb(pal.h), rgb(pal.c), if calm { 40.0 } else { t }, if broken { 0.1 } else { self.soft[0] })) }
         self.gfx.flush(rgb(pal.g), 0.42, shock);
     }
     /// The slanted band that announces waves, bosses and the chorus

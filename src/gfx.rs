@@ -78,7 +78,8 @@ struct Prog { p: WebGlProgram, u: HashMap<&'static str, WebGlUniformLocation> }
 pub struct Gfx {
     gl: GL, pub canvas: HtmlCanvasElement, scene: Prog, down: Prog, up: Prog, comp: Prog, vao: WebGlVertexArrayObject, empty: WebGlVertexArrayObject, buf: WebGlBuffer,
     atlas: WebGlTexture, glyphs: HashMap<(char, bool), Glyph>, main: Option<Target>, mips: Vec<Target>,
-    data: Vec<u32>, clips: Vec<(usize, [f32; 4])>, m: Mat, stack: Vec<(Mat, f32)>, pub alpha: f32, pub w: f32, pub h: f32, /// while set, every line takes its colour from where it falls between three: centre, radius, colours
+    data: Vec<u32>, clips: Vec<(usize, [f32; 4])>, m: Mat, stack: Vec<(Mat, f32)>, pub alpha: f32, pub w: f32, pub h: f32, /// clouds for the next frame: deep and bright colours, the time, and how loud the music is
+    pub sky: Option<(Col, Col, f32, f32)>, clouds: Prog, noise: WebGlTexture, /// while set, every line takes its colour from where it falls between three: centre, radius, colours
     dye: Option<(f32, f32, f32, [Col; 3])>,
 }
 
@@ -109,6 +110,20 @@ void main(){
 }"#;
 const VQ: &str = r#"#version 300 es
 out vec2 uv;void main(){vec2 p=vec2(float(gl_VertexID&1)*4.-1.,float(gl_VertexID>>1)*4.-1.);uv=p*.5+.5;gl_Position=vec4(p,0.,1.);}"#;
+/// Clouds behind everything: one baked sheet of noise read three times, each reading bent by the last, so it folds as it
+/// drifts. The last line breaks up the bands that such dark colours would show.
+const FSKY: &str = r#"#version 300 es
+precision highp float;in vec2 uv;uniform sampler2D t;uniform vec2 size;uniform vec4 c;uniform vec4 d;out vec4 o;
+void main(){
+  float s=c.a;vec2 p=(uv-.5)*size/max(size.x,size.y);
+  vec2 q=texture(t,p*.34+vec2(s*.0031,-s*.0017)).rg-.5;
+  vec4 n=texture(t,p*.55+q*.34+vec2(-s*.0023,s*.0029));
+  float f=texture(t,p*1.25+q*.5+(n.rg-.5)*.16+vec2(s*.0041,0.)).b;
+  float cloud=smoothstep(.36,.82,n.r),vein=smoothstep(.62,.98,f)*cloud;
+  vec3 k=c.rgb*cloud*(.45+.55*d.a)+mix(c.rgb,d.rgb,.55)*vein*(.16+.3*d.a);
+  k*=1.-.45*dot(p,p);
+  float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5;
+  o=vec4(max(k+g/170.,0.),0.);}"#;
 const FDOWN: &str = r#"#version 300 es
 precision mediump float;in vec2 uv;uniform sampler2D t;uniform vec2 px;uniform float first;out vec4 o;
 vec3 s(vec2 d){vec3 c=texture(t,uv+d*px).rgb;if(first>.5){float m=max(c.r,max(c.g,c.b));c*=smoothstep(.2,.9,m);}return c;}
@@ -121,6 +136,20 @@ const FCOMP: &str = r#"#version 300 es
 precision mediump float;in vec2 uv;uniform sampler2D t;uniform sampler2D bloom;uniform float gain;uniform float shock;out vec4 o;
 void main(){vec2 d=(uv-.5)*shock*.02;vec3 c=texture(t,uv).rgb;if(shock>.001){c.r=texture(t,uv+d).r;c.b=texture(t,uv-d).b;}
  vec3 b=texture(bloom,uv).rgb*gain;c=c+b-c*b*.5;o=vec4(c,1.);}"#;
+
+const SHEET: i32 = 256;
+/// The sheet of noise the clouds are read from: soft cloud, a second one to bend by, and ridges for the veins
+fn sheet() -> Vec<u8> {
+    use fastnoise_lite::*;
+    let of = |seed: i32, freq: f32, kind: FractalType, octaves: i32| { let mut n = FastNoiseLite::with_seed(seed); n.set_noise_type(Some(NoiseType::OpenSimplex2)); n.set_frequency(Some(freq)); n.set_fractal_type(Some(kind)); n.set_fractal_octaves(Some(octaves)); n };
+    let (a, b, c) = (of(11, 0.011, FractalType::FBm, 4), of(47, 0.009, FractalType::FBm, 3), of(83, 0.014, FractalType::Ridged, 3));
+    let mut warp = FastNoiseLite::with_seed(5);
+    warp.set_domain_warp_type(Some(DomainWarpType::OpenSimplex2));
+    warp.set_domain_warp_amp(Some(26.0));
+    warp.set_frequency(Some(0.012));
+    let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+    (0..SHEET * SHEET).flat_map(|i| { let (x, y) = warp.domain_warp_2d((i % SHEET) as f32, (i / SHEET) as f32); [byte(a.get_noise_2d(x, y) * 1.3), byte(b.get_noise_2d(x, y) * 1.3), byte(c.get_noise_2d(x, y)), 255] }).collect()
+}
 
 impl Gfx {
     pub fn new(canvas: HtmlCanvasElement) -> Result<Self, JsValue> {
@@ -146,6 +175,11 @@ impl Gfx {
         let down = prog(VQ, FDOWN, &["t", "px", "first"])?;
         let up = prog(VQ, FUP, &["t", "px", "gain"])?;
         let comp = prog(VQ, FCOMP, &["t", "bloom", "gain", "shock"])?;
+        let clouds = prog(VQ, FSKY, &["t", "size", "c", "d"])?;
+        let noise = gl.create_texture().ok_or("texture")?;
+        gl.bind_texture(GL::TEXTURE_2D, Some(&noise));
+        gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(GL::TEXTURE_2D, 0, GL::RGBA8 as i32, SHEET, SHEET, 0, GL::RGBA, GL::UNSIGNED_BYTE, Some(&sheet()))?;
+        for (k, v) in [(GL::TEXTURE_MIN_FILTER, GL::LINEAR), (GL::TEXTURE_MAG_FILTER, GL::LINEAR), (GL::TEXTURE_WRAP_S, GL::MIRRORED_REPEAT), (GL::TEXTURE_WRAP_T, GL::MIRRORED_REPEAT)] { gl.tex_parameteri(GL::TEXTURE_2D, k, v as i32) }
         let vao = gl.create_vertex_array().ok_or("vao")?;
         let empty = gl.create_vertex_array().ok_or("vao")?;
         let buf = gl.create_buffer().ok_or("buffer")?;
@@ -157,7 +191,7 @@ impl Gfx {
             gl.vertex_attrib_divisor(i, 1);
         }
         let atlas = gl.create_texture().ok_or("texture")?;
-        Ok(Self { gl, canvas, scene, down, up, comp, vao, empty, buf, atlas, glyphs: HashMap::new(), main: None, mips: vec![], data: Vec::with_capacity(WORDS * 16000), clips: vec![], m: Mat::ID, stack: vec![], alpha: 1.0, w: 0.0, h: 0.0 , dye: None})
+        Ok(Self { gl, canvas, scene, down, up, comp, vao, empty, buf, atlas, glyphs: HashMap::new(), main: None, mips: vec![], data: Vec::with_capacity(WORDS * 16000), clips: vec![], m: Mat::ID, stack: vec![], alpha: 1.0, w: 0.0, h: 0.0, sky: None, clouds, noise, dye: None })
     }
     pub fn lost(&self) -> bool { self.gl.is_context_lost() }
 
@@ -328,8 +362,17 @@ impl Gfx {
         gl.clear(GL::COLOR_BUFFER_BIT);
         gl.enable(GL::BLEND);
         gl.blend_func(GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
-        gl.use_program(Some(&self.scene.p));
         gl.active_texture(GL::TEXTURE0);
+        if let Some((c, d, t, e)) = self.sky.take() {
+            gl.use_program(Some(&self.clouds.p));
+            gl.bind_vertex_array(Some(&self.empty));
+            gl.bind_texture(GL::TEXTURE_2D, Some(&self.noise));
+            gl.uniform2f(self.clouds.u.get("size"), main.w as f32, main.h as f32);
+            gl.uniform4f(self.clouds.u.get("c"), c.r, c.g, c.b, t);
+            gl.uniform4f(self.clouds.u.get("d"), d.r, d.g, d.b, e);
+            gl.draw_arrays(GL::TRIANGLES, 0, 3);
+        }
+        gl.use_program(Some(&self.scene.p));
         gl.bind_texture(GL::TEXTURE_2D, Some(&self.atlas));
         gl.uniform2f(self.scene.u.get("size"), main.w as f32, main.h as f32);
         gl.bind_vertex_array(Some(&self.vao));
